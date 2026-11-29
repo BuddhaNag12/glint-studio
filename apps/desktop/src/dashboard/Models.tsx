@@ -1,5 +1,5 @@
 import { DiceFive, GitBranch, HardDrive, ShieldCheck, ShieldWarning } from "@phosphor-icons/react";
-import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
+import { CSSProperties, FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import { api, gb, Hardware, JobEvent, onJobEvents } from "./api";
 import { imageOf } from "./History";
 import { Alert, Fit, FitGauge, FitLabel, Icon, IconName, Modal, PageHeader, Progress, Tabs, useConfirm } from "./ui";
@@ -530,14 +530,23 @@ function ModelPreview({ m, first, onPreview }: { m: LocalModel; first: boolean; 
   );
 }
 
-/** A lively, compact model card: visual preview, icon-first specs, fit gauge, and single-row footer. */
+/** A lively, compact model card: visual preview, icon-first specs, pinned fit/footer, and download fill animation. */
 function ModelCard({ m, first, budget, busy, hfTokenSet, act, speed, onSettings, onWorkflow, onDelete, onRemoveEntry, onPreview }: RowProps & { first: boolean }) {
   const dl = m.download;
   const off = m.fit === "wont_fit" && !m.installed;
+  const downloading = dl?.status === "downloading";
+  const dlRatio = downloading && dl.total ? Math.min(1, Math.max(0, dl.done / dl.total)) : 0;
+  const dlPct = Math.round(dlRatio * 100);
+  const dlStyle = downloading ? ({ "--dl-pct": `${dlPct}%`, "--dl-ratio": String(dlRatio) } as CSSProperties) : undefined;
   const sizeLabel = m.imported_workflow ? "ComfyUI files" : gb(m.bytes);
   const sizeTitle = m.installed ? (m.imported_workflow ? "Uses ComfyUI files" : `${gb(m.bytes)} on disk`) : `${gb(m.bytes)} download`;
   return (
-    <article className={`card model-card${first ? " first" : ""}${off ? " off" : ""}`} aria-labelledby={`model-${m.id}`}>
+    <article
+      className={`card model-card${first ? " first" : ""}${off ? " off" : ""}${downloading ? " downloading" : ""}`}
+      style={dlStyle}
+      aria-labelledby={`model-${m.id}`}
+    >
+      {downloading && <div className="card-dl-fill" aria-hidden="true" />}
       <ModelPreview m={m} first={first} onPreview={onPreview} />
       <div className="model-card-body">
         <div className="model-card-title">
@@ -553,14 +562,16 @@ function ModelCard({ m, first, budget, busy, hfTokenSet, act, speed, onSettings,
         )}
         <Abilities m={m} />
         {dl?.status === "failed" && dl.error && <span className="error small">{dl.error}</span>}
-        <FitBlock m={m} budget={budget} speed={speed} />
-        <div className="model-card-foot">
-          <span className="card-size num" title={sizeTitle}>
-            <HardDrive size={14} weight="duotone" className="icon-svg" aria-hidden="true" />
-            {sizeLabel}
-          </span>
-          <div className="model-actions">
-            <ModelActions m={m} busy={busy} act={act} onSettings={onSettings} onWorkflow={onWorkflow} onDelete={onDelete} onRemoveEntry={onRemoveEntry} />
+        <div className="model-card-bottom">
+          <FitBlock m={m} budget={budget} speed={speed} />
+          <div className="model-card-foot">
+            <span className="card-size num" title={sizeTitle}>
+              <HardDrive size={14} weight="duotone" className="icon-svg" aria-hidden="true" />
+              {sizeLabel}
+            </span>
+            <div className="model-actions">
+              <ModelActions m={m} busy={busy} act={act} onSettings={onSettings} onWorkflow={onWorkflow} onDelete={onDelete} onRemoveEntry={onRemoveEntry} />
+            </div>
           </div>
         </div>
       </div>
@@ -699,7 +710,7 @@ function FitBlock({ m, budget, speed }: { m: LocalModel; budget: number; speed: 
           )}
           <span title={m.reason}>
             <FitLabel fit={m.fit}>
-              {budget > 0 && !m.imported_workflow && ` · ${m.min_vram_gb.toFixed(1)}/${budget.toFixed(1)} GB`}
+              {budget > 0 && !m.imported_workflow && ` · ${m.min_vram_gb.toFixed(1)} / ${budget.toFixed(1)} GB`}
             </FitLabel>
           </span>
         </div>
@@ -711,13 +722,15 @@ function FitBlock({ m, budget, speed }: { m: LocalModel; budget: number; speed: 
 
 function ModelActions({ m, busy, act, onSettings, onWorkflow, onDelete, onRemoveEntry }: Omit<RowProps, "budget" | "speed" | "hfTokenSet" | "onPreview">) {
   const dl = m.download;
+  const resume = dl?.status === "failed" || dl?.status === "cancelled";
+  const pct = dl?.total ? Math.round((dl.done / dl.total) * 100) : 0;
   const workflowBtn = (
     <button
       type="button"
-      className="icon workflow-trigger-btn"
+      className="icon card-act card-act-wf workflow-trigger-btn"
       onClick={onWorkflow}
-      aria-label={`Inspect ${m.name} workflow`}
-      title="View workflow graph"
+      aria-label={`View ${m.name} workflow`}
+      data-tip="Workflow"
     >
       <GitBranch size={16} weight="duotone" className="icon-svg" aria-hidden="true" />
     </button>
@@ -725,32 +738,64 @@ function ModelActions({ m, busy, act, onSettings, onWorkflow, onDelete, onRemove
   return m.installed ? (
     <>
       {workflowBtn}
-      <button className="icon" onClick={onSettings} aria-label={`${m.name} settings`} title="Settings">
+      <button
+        type="button"
+        className="icon card-act card-act-cfg"
+        onClick={onSettings}
+        aria-label={`${m.name} settings`}
+        data-tip="Settings"
+      >
         <Icon name="sliders" size={16} />
       </button>
-      <button className="icon delete" onClick={onDelete} disabled={busy} aria-label={`Delete ${m.name}`} title="Delete">
+      <button
+        type="button"
+        className="icon delete card-act card-act-del"
+        onClick={onDelete}
+        disabled={busy}
+        aria-label={`Delete ${m.name}`}
+        data-tip="Delete"
+      >
         <Icon name="trash" size={16} />
       </button>
     </>
   ) : dl?.status === "downloading" ? (
     <>
-      {workflowBtn}
-      <span className="status quiet num">
-        {dl.total ? Math.round((dl.done / dl.total) * 100) : 0}%
-        <button className="icon" aria-label={`Cancel ${m.name} download`} title="Cancel" onClick={() => act(m.id, "DELETE")}>
-          <Icon name="x" />
-        </button>
+      <span className="card-dl-pct num" aria-label={`Downloading ${pct}%`}>
+        {pct}%
       </span>
+      {workflowBtn}
+      <button
+        type="button"
+        className="icon card-act card-act-cancel"
+        aria-label={`Cancel ${m.name} download`}
+        data-tip="Cancel"
+        onClick={() => act(m.id, "DELETE")}
+      >
+        <Icon name="x" size={16} />
+      </button>
     </>
   ) : (
     <>
       {workflowBtn}
-      <button className="small" onClick={() => act(m.id, "POST")} disabled={busy || m.fit === "wont_fit"}>
-        <Icon name="download" size={15} />
-        {dl?.status === "failed" || dl?.status === "cancelled" ? "Resume" : "Download"}
+      <button
+        type="button"
+        className="icon card-act card-act-dl"
+        onClick={() => act(m.id, "POST")}
+        disabled={busy || m.fit === "wont_fit"}
+        aria-label={`${resume ? "Resume" : "Download"} ${m.name}`}
+        data-tip={resume ? "Resume download" : "Download"}
+      >
+        <Icon name={resume ? "refresh" : "download"} size={16} />
       </button>
       {onRemoveEntry && (
-        <button className="icon delete" onClick={onRemoveEntry} disabled={busy} aria-label={`Remove ${m.name}`} title="Remove from list">
+        <button
+          type="button"
+          className="icon delete card-act card-act-del"
+          onClick={onRemoveEntry}
+          disabled={busy}
+          aria-label={`Remove ${m.name}`}
+          data-tip="Remove"
+        >
           <Icon name="trash" size={16} />
         </button>
       )}
