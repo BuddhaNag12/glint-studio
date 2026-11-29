@@ -219,11 +219,13 @@ export default function Generate({ phone }: { phone?: boolean }) {
     } catch {}
     const modelsReq = api<{ models: Model[] }>("/api/v1/models").then(
       (r) => {
-        setModels(r.models);
-        const wanted = tryPrefill?.model && r.models.some((m) => m.id === tryPrefill.model) ? tryPrefill.model : "";
-        setModelId((id) => wanted || id || r.models[0]?.id || "");
+        // Chat only lists models ready to run right now (installed local models, imported workflows, or cloud/remote models).
+        const usable = r.models.filter((m) => m.available !== false);
+        setModels(usable);
+        const wanted = tryPrefill?.model && usable.some((m) => m.id === tryPrefill.model) ? tryPrefill.model : "";
+        setModelId((id) => wanted || (id && usable.some((m) => m.id === id) ? id : usable[0]?.id || ""));
         if (tryPrefill?.prompt) setPrompt(tryPrefill.prompt);
-        return r.models;
+        return usable;
       },
       (e) => (setError(e.message), [] as Model[]),
     );
@@ -615,7 +617,7 @@ export default function Generate({ phone }: { phone?: boolean }) {
               placeholder={style ? `Describe the image · ${style.name}` : "Describe the image"}
             />
             <div className="composer-row">
-              {models.length > 0 && (
+              {models.length > 0 ? (
                 <label className="pill">
                   <Icon name={model?.cloud ? "globe" : "cpu"} size={16} />
                   <span className="sr-only">Model</span>
@@ -642,6 +644,13 @@ export default function Generate({ phone }: { phone?: boolean }) {
                     })}
                   </select>
                 </label>
+              ) : (
+                !phone && (
+                  <a className="pill" href="#models">
+                    <Icon name="box" size={16} />
+                    Install a model
+                  </a>
+                )
               )}
               <button type="button" className={panel === "style" ? "pill on" : "pill"} aria-expanded={panel === "style"} aria-label={`Style: ${style?.name ?? "None"}`} onClick={() => setPanel(panel === "style" ? "" : "style")}>
                 {style && thumbOf(style) ? <img className="pill-art" src={thumbOf(style)} alt="" /> : <Icon name={style ? iconOr(style.icon) : "palette"} size={16} />}

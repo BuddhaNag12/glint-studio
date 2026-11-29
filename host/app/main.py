@@ -61,7 +61,7 @@ from app.errors import ApiError, api_error_handler
 from app.hf_search import UserModels
 from app.jobs import Job, JobQueue
 from app.keys import Keys
-from app.local_models import Downloads, load_hardware
+from app.local_models import Downloads, load_hardware, model_installed
 from app.model_folders import get_setting, model_roots, read_settings
 from app.naming import extract_image_title, safe_header_value, title_to_filename_slug
 from app.providers.base import ProviderRequest
@@ -373,9 +373,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/models", dependencies=[Depends(require_api_key)])
     async def list_models(request: Request) -> dict:
+        cfg: Settings = request.app.state.settings
         models: dict[str, CatalogModel] = request.app.state.models
+        roots = await asyncio.to_thread(model_roots, cfg.models_dir, cfg.engine_file)
         cloud = "cloud" in request.state.key.scopes  # a key that can't use cloud models doesn't see them
-        return {"models": [m.model_dump(mode="json") for m in models.values() if cloud or not m.cloud]}
+        return {
+            "models": [
+                m.model_dump(mode="json")
+                | {"available": True if (m.cloud or m.provider != "comfyui" or not m.variants) else model_installed(roots, m)}
+                for m in models.values()
+                if cloud or not m.cloud
+            ]
+        }
 
     @app.get("/api/v1/styles", dependencies=[Depends(require_api_key)])
     async def list_styles(request: Request) -> dict:

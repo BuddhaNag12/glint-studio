@@ -131,6 +131,7 @@ export type Model = {
   id: string;
   name: string;
   cloud: boolean;
+  available?: boolean;
   defaults: { shape: string; steps: number | null; cfg: number | null };
   quality: Partial<Record<Quality, { steps: number | null; cfg: number | null }>>;
   limits: {
