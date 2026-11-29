@@ -41,6 +41,9 @@ const COMFYUI: &str = "comfyui";
 const COMFYUI_VERSION: &str = "0.45.0";
 /// sha256 of GitHub's tag tarball for COMFYUI_VERSION.
 const COMFYUI_SHA: &str = "408670ede5da641b30a2b3f1e39e5b84d75c12357e75695416a6e6cc5bcbc4bb";
+const COMFYUI_GGUF_REV: &str = "6ea2651e7df66d7585f6ffee804b20e92fb38b8a";
+/// sha256 of GitHub's commit tarball for COMFYUI_GGUF_REV.
+const COMFYUI_GGUF_SHA: &str = "688126d5c2b8c4ff061f56b23c3c6791ac01dc366e98d41ef1aaef374c36f283";
 /// Importing torch is slow on a first, cold start.
 const COMFYUI_START_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -374,12 +377,16 @@ pub fn setup_engine(paths: &Paths, index: Option<&str>, report: impl Fn(Progress
 
     comfy.send(false, None);
     let code = comfyui_code(paths);
-    let unpacked = code.join("main.py").exists();
+    let gguf = comfyui_gguf_dir(paths);
+    let unpacked = code.join("main.py").exists()
+        && gguf.join("__init__.py").exists()
+        && gguf.join("nodes.py").exists();
     ensure_comfyui(paths, &comfy)?;
     // ComfyUI starts without its workflow templates (it logs an error) and they're a large download.
     let excludes = code.join("glint-excludes.txt");
     fs::write(&excludes, "comfyui-workflow-templates\n").map_err(|e| e.to_string())?;
     let lines = run_live(pip(paths).arg("-r").arg(code.join("requirements.txt")).arg("--excludes").arg(&excludes), &comfy)?;
+    ensure_comfyui_gguf(paths, &comfy)?;
     // An install stopped after this point only lacks the marker; the check above was then quick.
     fs::write(code.join(READY_MARKER), "").map_err(|e| e.to_string())?;
     comfy.send(true, (unpacked && nothing_installed(&lines)).then(|| ALREADY.into()));
@@ -445,6 +452,27 @@ fn ensure_comfyui(paths: &Paths, live: &Live) -> Result<(), String> {
     let _ = fs::remove_dir_all(&code);
     fs::rename(tmp.join(format!("ComfyUI-{COMFYUI_VERSION}")), &code).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// ComfyUI-GGUF custom node folder under ComfyUI's base directory.
+fn comfyui_gguf_dir(paths: &Paths) -> PathBuf {
+    paths.comfyui_data().join("custom_nodes").join("ComfyUI-GGUF")
+}
+
+/// Ensures ComfyUI-GGUF is unpacked under custom_nodes and its Python requirements are installed.
+fn ensure_comfyui_gguf(paths: &Paths, live: &Live) -> Result<(), String> {
+    let dir = comfyui_gguf_dir(paths);
+    if !(dir.join("__init__.py").exists() && dir.join("nodes.py").exists()) {
+        fs::create_dir_all(dir.parent().unwrap()).map_err(|e| e.to_string())?;
+        let url = format!("https://github.com/city96/ComfyUI-GGUF/archive/{COMFYUI_GGUF_REV}.tar.gz");
+        let tmp = fetch_and_unpack(paths, &url, COMFYUI_GGUF_SHA, "ComfyUI-GGUF", live)?;
+        let _ = fs::remove_dir_all(&dir);
+        fs::rename(tmp.join(format!("ComfyUI-GGUF-{COMFYUI_GGUF_REV}")), &dir).map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(&tmp);
+    }
+    run_live(pip(paths).arg("-r").arg(dir.join("requirements.txt")), live)?;
+    fs::write(dir.join(READY_MARKER), "").map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1044,6 +1072,19 @@ mod tests {
         let i = spec.args.iter().position(|a| a == "--extra-model-paths-config").unwrap();
         assert_eq!(PathBuf::from(&spec.args[i + 1]), linked.extra_model_paths());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn comfyui_gguf_constants_and_path() {
+        assert_eq!(COMFYUI_GGUF_REV.len(), 40);
+        assert!(COMFYUI_GGUF_REV.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(COMFYUI_GGUF_SHA.len(), 64);
+        assert!(COMFYUI_GGUF_SHA.bytes().all(|b| b.is_ascii_hexdigit()));
+        let paths = Paths { root: PathBuf::from("/data") };
+        assert_eq!(
+            comfyui_gguf_dir(&paths),
+            PathBuf::from("/data").join("comfyui").join("custom_nodes").join("ComfyUI-GGUF")
+        );
     }
 
     /// The real thing, against the network: installs into the temp dir (kept, so a re-run is fast)

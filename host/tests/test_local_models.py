@@ -98,6 +98,17 @@ def test_shipped_catalog_runs_great_on_8gb_gpus_and_16gb_macs() -> None:
     assert pick(hw("mps", 9.6, 16, 500), zimage) == ("great", "int8")  # the scan budgets 60% of 16 GB
 
 
+def test_shipped_catalog_picks_gguf_for_lower_vram_gpus() -> None:
+    models = load_catalog(CATALOG)
+    zimage = models["z-image-turbo"]
+    qwen = models["qwen-image"]
+    assert pick(hw("cuda", 6, 16, 500), zimage) == ("great", "gguf-q4")
+    assert pick(hw("cpu", 0, 16, 500), zimage) == ("slow", "gguf-q4")
+    assert pick(hw("cuda", 20, 64, 500), qwen) == ("great", "gguf-q4")
+    assert pick(hw("mps", 19.2, 32, 500), qwen) == ("great", "gguf-q4")
+    assert pick(hw("cuda", 24, 64, 500), qwen) == ("great", "fp8")
+
+
 def test_shipped_catalog_picks_qwen_image_on_24gb_gpu() -> None:
     catalog = list(load_catalog(CATALOG).values())
     assert recommend(hw("cuda", 24, 64, 500), catalog)[0]["id"] == "qwen-image"
