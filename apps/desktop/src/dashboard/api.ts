@@ -80,6 +80,7 @@ export type JobEvent = {
   model: string;
   queue_position: number;
   progress: number;
+  current_node?: string | null;
   created: number;
   elapsed_ms: number | null;
   error: { code: string; message: string } | null;

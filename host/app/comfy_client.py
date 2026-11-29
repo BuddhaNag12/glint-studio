@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 ProgressFn = Callable[[float], None]
 # Called with each JPEG/PNG the engine sends while sampling (needs --preview-method on ComfyUI).
 PreviewFn = Callable[[bytes], None]
+# Called with the active ComfyUI node ID when execution moves to a node, or None when execution ends.
+NodeFn = Callable[[str | None], None]
 
 
 class ComfyConnectionError(RuntimeError):
@@ -176,12 +178,13 @@ class ComfyClient:
         timeout_seconds: float = 120.0,
         on_progress: ProgressFn | None = None,
         on_preview: PreviewFn | None = None,
+        on_node: NodeFn | None = None,
     ) -> tuple[str, list[ComfyImageOutput]]:
         """Submit a workflow, wait via WebSocket for completion, and download output images.
         If the caller is cancelled (or times out), the prompt is stopped in ComfyUI too."""
         try:
             return await asyncio.wait_for(
-                self._run_generation(workflow, output_node_id, on_progress, on_preview),
+                self._run_generation(workflow, output_node_id, on_progress, on_preview, on_node),
                 timeout=timeout_seconds,
             )
         except asyncio.TimeoutError as exc:
@@ -195,6 +198,7 @@ class ComfyClient:
         output_node_id: str | None,
         on_progress: ProgressFn | None = None,
         on_preview: PreviewFn | None = None,
+        on_node: NodeFn | None = None,
     ) -> tuple[str, list[ComfyImageOutput]]:
         client_id = uuid.uuid4().hex
         ws_endpoint = f"{self.ws_url}/ws?clientId={client_id}"
@@ -203,7 +207,9 @@ class ComfyClient:
         try:
             async with websockets.connect(ws_endpoint, max_size=None) as ws:
                 prompt_id = await self._queue_prompt(workflow, client_id)
-                ws_images = await self._wait_for_completion(ws, prompt_id, output_node_id, on_progress, on_preview)
+                ws_images = await self._wait_for_completion(
+                    ws, prompt_id, output_node_id, on_progress, on_preview, on_node
+                )
         except asyncio.CancelledError:
             if prompt_id is not None:
                 await self.interrupt(prompt_id)
@@ -261,6 +267,7 @@ class ComfyClient:
         output_node_id: str | None = None,
         on_progress: ProgressFn | None = None,
         on_preview: PreviewFn | None = None,
+        on_node: NodeFn | None = None,
     ) -> list[ComfyImageOutput]:
         current_node: str | None = None
         ws_images: list[ComfyImageOutput] = []
@@ -319,6 +326,8 @@ class ComfyClient:
                 return ws_images
             if msg_type == "executing":
                 node = data.get("node")
+                if on_node is not None:
+                    on_node(str(node) if node is not None else None)
                 if node is None:
                     return ws_images
                 current_node = str(node)

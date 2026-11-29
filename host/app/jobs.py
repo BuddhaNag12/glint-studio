@@ -10,20 +10,24 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import inspect
 import logging
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal
 
-from app.comfy_client import PreviewFn, ProgressFn
+from app.comfy_client import NodeFn, PreviewFn, ProgressFn
 from app.errors import ApiError
 from app.providers.base import ProviderResult
 
 logger = logging.getLogger(__name__)
 
 JobStatus = Literal["queued", "running", "done", "failed", "cancelled"]
-Runner = Callable[[ProgressFn, PreviewFn], Awaitable[ProviderResult]]
+Runner = (
+    Callable[[ProgressFn, PreviewFn], Awaitable[ProviderResult]]
+    | Callable[[ProgressFn, PreviewFn, NodeFn], Awaitable[ProviderResult]]
+)
 
 
 @dataclass(eq=False)
@@ -37,6 +41,7 @@ class Job:
     key: str | None = None  # the id of the API key that asked for it
     status: JobStatus = "queued"
     progress: float = 0.0
+    current_node: str | None = None
     created: float = field(default_factory=time.time)
     started: float | None = None
     finished: float | None = None
@@ -128,6 +133,7 @@ class JobQueue:
             "model": job.model,
             "queue_position": self.queue_position(job),
             "progress": round(job.progress, 3),
+            "current_node": job.current_node,
             "created": int(job.created),
             "elapsed_ms": job.elapsed_ms,
             "steps": job.params.get("steps"),
@@ -162,7 +168,15 @@ class JobQueue:
                 job.status, job.started = "running", time.time()
                 self._emit("started", job)
                 try:
-                    job.result = await asyncio.wait_for(run(lambda v: self._progress(job, v), lambda b: self._preview(job, b)), self.run_timeout)
+                    on_progress = lambda v: self._progress(job, v)
+                    on_preview = lambda b: self._preview(job, b)
+                    on_node = lambda n: self._node(job, n)
+                    coro = (
+                        run(on_progress, on_preview, on_node)
+                        if len(inspect.signature(run).parameters) >= 3
+                        else run(on_progress, on_preview)
+                    )
+                    job.result = await asyncio.wait_for(coro, self.run_timeout)
                 except TimeoutError:
                     raise ApiError("timeout", f"Generation took over {self.run_timeout:.0f}s.") from None
             finally:
@@ -176,6 +190,7 @@ class JobQueue:
                 logger.exception("Job %s failed", job.id)
             job.status, job.error = "failed", exc
         finally:
+            job.current_node = None
             job.finished = time.time()
             job.done.set()
             self._emit(job.status, job)
@@ -189,6 +204,11 @@ class JobQueue:
     def _preview(self, job: Job, image: bytes) -> None:
         # Only on the event, never kept on the job: previews are for whoever is watching right now.
         self._emit("preview", job, preview=base64.b64encode(image).decode())
+
+    def _node(self, job: Job, node_id: str | None) -> None:
+        if job.current_node != node_id:
+            job.current_node = node_id
+            self._emit("node", job)
 
     def _emit(self, event: str, job: Job, **extra: Any) -> None:
         message = {"event": event, **self.view(job), **extra}

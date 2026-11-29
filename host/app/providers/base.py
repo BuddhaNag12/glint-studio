@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from app.catalog import CatalogModel, ResolvedParams
-from app.comfy_client import ComfyImageOutput, PreviewFn, ProgressFn
+from app.comfy_client import ComfyImageOutput, NodeFn, PreviewFn, ProgressFn
 from app.styles import ComposedPrompt
 
 
@@ -34,5 +34,9 @@ class Provider(Protocol):
     async def health(self) -> None: ...
 
     async def generate(
-        self, request: ProviderRequest, on_progress: ProgressFn | None = None, on_preview: PreviewFn | None = None
+        self,
+        request: ProviderRequest,
+        on_progress: ProgressFn | None = None,
+        on_preview: PreviewFn | None = None,
+        on_node: NodeFn | None = None,
     ) -> ProviderResult: ...
