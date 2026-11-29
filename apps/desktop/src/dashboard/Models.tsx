@@ -2,6 +2,7 @@ import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import { api, gb, Hardware } from "./api";
 import { imageOf } from "./History";
 import { Alert, Fit, FitGauge, FitLabel, Icon, IconName, Modal, PageHeader, Progress, Tabs, useConfirm } from "./ui";
+import WorkflowImportModal from "./WorkflowImportModal";
 
 // Each shipped model's sample preview (src/dashboard/models/<id>.jpg).
 const MODEL_PREVIEWS = import.meta.glob("./models/*.jpg", { eager: true, query: "?url", import: "default" }) as Record<string, string>;
@@ -52,6 +53,7 @@ type LocalModel = {
   categories: Category[];
   requires_hf_token?: boolean;
   user_added?: boolean;
+  imported_workflow?: boolean;
   latest_history_id?: string | null;
   abilities: { steps: number | null; negative: boolean; seed: boolean; custom_size: boolean; max_pixels: number | null };
 };
@@ -85,7 +87,8 @@ const SPEED = ["Slowest", "Slower", "Medium", "Faster", "Fastest"];
 /** 1 to 5 by estimated time per image, against the other models that run here. Log scale: costs span
  * orders of magnitude. A model that spills out of GPU memory is the slowest whatever its size. */
 function speedLevels(models: LocalModel[]): Map<string, number> {
-  const runs = models.filter(runsHere);
+  const runs = models.filter((m) => runsHere(m) && m.cost > 0);
+  if (!runs.length) return new Map();
   const logs = runs.map((m) => Math.log(Math.max(m.cost, 1)));
   const lo = Math.min(...logs);
   const hi = Math.max(...logs);
@@ -101,6 +104,7 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
   const [hfTokenSet, setHfTokenSet] = useState<boolean>(false);
   const [editing, setEditing] = useState<LocalModel | null>(null);
   const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [importing, setImporting] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const [error, setError] = useState<string | null>(null);
   const confirm = useConfirm();
@@ -137,10 +141,17 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
   const remove = async (m: LocalModel) => {
     const ok = await confirm.ask({
       title: `Delete ${m.name}?`,
-      body: `Frees up to ${gb(m.bytes)}. Files another installed model uses stay. You can download it again later.`,
+      body: m.imported_workflow
+        ? "Removes this imported workflow from Glint Studio. Model files inside ComfyUI stay untouched."
+        : `Frees up to ${gb(m.bytes)}. Files another installed model uses stay. You can download it again later.`,
       action: "Delete",
     });
-    if (ok) api(`/api/v1/local-models/${m.id}`, { method: "DELETE" }).then(refresh, (e) => setError(e.message));
+    if (ok) {
+      api(m.imported_workflow ? `/api/v1/workflows/${m.id}` : `/api/v1/local-models/${m.id}`, { method: "DELETE" }).then(
+        refresh,
+        (e) => setError(e.message),
+      );
+    }
   };
 
   const removeEntry = async (m: LocalModel) => {
@@ -185,15 +196,21 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
   return (
     <>
       <PageHeader title="Models" lead="Image models picked to fit this computer">
-        <Tabs
-          label="Show"
-          value={tab}
-          onChange={(t) => (location.hash = `models/${t}`)}
-          options={[
-            ["discover", "Discover"],
-            ["installed", <span key="i" className="num">Installed ({installed.length})</span>],
-          ]}
-        />
+        <div className="page-head-actions">
+          <button type="button" className="small" onClick={() => setImporting(true)}>
+            <Icon name="plus" size={16} />
+            Import workflow
+          </button>
+          <Tabs
+            label="Show"
+            value={tab}
+            onChange={(t) => (location.hash = `models/${t}`)}
+            options={[
+              ["discover", "Discover"],
+              ["installed", <span key="i" className="num">Installed ({installed.length})</span>],
+            ]}
+          />
+        </div>
       </PageHeader>
 
       {error && <Alert>{error}</Alert>}
@@ -291,11 +308,20 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
       {tab === "discover" && models && models.length > 0 && (
         <p className="cap">Speed compares the models on this page, estimated from their size, steps and image size. Run Bench to measure one.</p>
       )}
-      {tab === "discover" && <HfSearch onAdded={refresh} />}
+      {tab === "discover" && <HfSearch onAdded={refresh} onImport={() => setImporting(true)} />}
       {tab === "discover" && <CatalogLine onAdded={refresh} />}
       {tab === "installed" && <ComfyFolders onFolders={refresh} />}
       {editing && <ModelSettings model={editing} onClose={() => setEditing(null)} />}
       {preview && <PreviewModal preview={preview} onClose={() => setPreview(null)} />}
+      {importing && (
+        <WorkflowImportModal
+          onClose={() => setImporting(false)}
+          onImported={() => {
+            refresh();
+            location.hash = "models/installed";
+          }}
+        />
+      )}
       {confirm.dialog}
     </>
   );
@@ -500,7 +526,9 @@ function ModelCard({ m, first, budget, busy, hfTokenSet, act, speed, onSettings,
         {dl?.status === "failed" && dl.error && <span className="error small">{dl.error}</span>}
         <FitBlock m={m} budget={budget} speed={speed} />
         <div className="model-card-foot">
-          <span className="muted small num">{m.installed ? `${gb(m.bytes)} on disk` : `${gb(m.bytes)} download`}</span>
+          <span className="muted small num">
+            {m.installed ? (m.imported_workflow ? "Uses ComfyUI files" : `${gb(m.bytes)} on disk`) : `${gb(m.bytes)} download`}
+          </span>
           <div className="model-actions">
             <ModelActions m={m} busy={busy} act={act} onSettings={onSettings} onDelete={onDelete} onRemoveEntry={onRemoveEntry} />
           </div>
@@ -555,8 +583,12 @@ function Tags({ m, hfTokenSet }: { m: LocalModel; hfTokenSet: boolean }) {
   return (
     <>
       {m.tier === "comfyui" && <span className="meta-badge">ComfyUI template</span>}
-      {m.user_added && <span className="meta-badge">Hugging Face</span>}
-      <span className="meta-badge">{m.precision}</span>
+      {m.imported_workflow ? (
+        <span className="meta-badge">Imported workflow</span>
+      ) : (
+        m.user_added && <span className="meta-badge">Hugging Face</span>
+      )}
+      {!m.imported_workflow && <span className="meta-badge">{m.precision}</span>}
       {m.requires_hf_token && !m.installed && !hfTokenSet && (
         <span className="meta-badge" title="Add a Hugging Face token in Glint Studio → Settings → Downloads">
           Needs HF token
@@ -597,8 +629,8 @@ function FitBlock({ m, budget, speed }: { m: LocalModel; budget: number; speed: 
           </span>
         </span>
       )}
-      {budget > 0 && <FitGauge fit={m.fit} need={m.min_vram_gb} budget={budget} />}
-      <FitLabel fit={m.fit}>{budget > 0 && ` · needs ${m.min_vram_gb.toFixed(1)} of ${budget.toFixed(1)} GB`}</FitLabel>
+      {budget > 0 && !m.imported_workflow && <FitGauge fit={m.fit} need={m.min_vram_gb} budget={budget} />}
+      <FitLabel fit={m.fit}>{budget > 0 && !m.imported_workflow && ` · needs ${m.min_vram_gb.toFixed(1)} of ${budget.toFixed(1)} GB`}</FitLabel>
     </div>
   );
 }
@@ -922,7 +954,7 @@ type HfResult = {
 };
 
 /** Featured compatible checkpoints + live search over Hugging Face (SDXL, SD 1.5, Flux.1). */
-function HfSearch({ onAdded }: { onAdded: () => void }) {
+function HfSearch({ onAdded, onImport }: { onAdded: () => void; onImport: () => void }) {
   const [query, setQuery] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
   const [results, setResults] = useState<HfResult[] | null>(null);
@@ -1039,7 +1071,9 @@ function HfSearch({ onAdded }: { onAdded: () => void }) {
                     {adding === r.repo ? "Adding…" : "Add"}
                   </button>
                 ) : (
-                  <span className="cap">Needs workflow import</span>
+                  <button type="button" className="hf-import-btn" onClick={onImport}>
+                    Import a ComfyUI workflow
+                  </button>
                 )}
               </div>
             </article>

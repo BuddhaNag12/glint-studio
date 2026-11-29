@@ -82,6 +82,7 @@ from app.workflow import (
     WorkflowValidationError,
     load_workflow_bundle,
 )
+from app.workflow_import import UserWorkflows, workflow_import_router
 
 logger = logging.getLogger(__name__)
 IMAGE_FILENAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*\.(png|jpg|jpeg|webp)$")
@@ -190,6 +191,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 resolved_settings.catalog_url, resolved_settings.engine_file, app.state.models, http_client
             )
             app.state.user_models = UserModels(resolved_settings.engine_file, app.state.models)
+            app.state.user_workflows = UserWorkflows(
+                resolved_settings.engine_file,
+                app.state.models,
+                builtin_workflows_dir=resolved_settings.catalog_dir / "workflows",
+            )
             # ComfyUI's own text-to-image templates, read once ComfyUI answers (Discover → More from ComfyUI).
             app.state.templates = ComfyTemplates(
                 resolved_settings.comfyui_http_url, resolved_settings.engine_file, app.state.models, http_client
@@ -217,6 +223,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     extra_workflows_dirs=[
                         app.state.catalog.cache_dir and app.state.catalog.cache_dir / "workflows",
                         app.state.templates.workflows_dir,
+                        app.state.user_workflows.workflows_dir,
                     ],
                 ),
                 **remote_providers,
@@ -310,6 +317,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(chats_router)
     app.include_router(net_settings_router)
     app.include_router(catalog_router)
+    app.include_router(workflow_import_router)
 
     app.add_middleware(
         CORSMiddleware,
