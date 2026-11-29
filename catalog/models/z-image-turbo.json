@@ -60,6 +60,30 @@
           "dest": "vae/ae.safetensors"
         }
       ]
+    },
+    {
+      "precision": "gguf-q4",
+      "min_vram_gb": 5,
+      "files": [
+        {
+          "url": "https://huggingface.co/jayn7/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q4_K_M.gguf",
+          "sha256": "745ec270db042409fde084d6b5cfccabf214a7fe5a494edf994a391125656afd",
+          "bytes": 4981532736,
+          "dest": "diffusion_models/z_image_turbo-Q4_K_M.gguf"
+        },
+        {
+          "url": "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+          "sha256": "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a",
+          "bytes": 2497281312,
+          "dest": "text_encoders/Qwen3-4B-Q4_K_M.gguf"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/main/split_files/vae/ae.safetensors",
+          "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38",
+          "bytes": 335304388,
+          "dest": "vae/ae.safetensors"
+        }
+      ]
     }
   ],
   "defaults": { "shape": "square", "steps": 6, "cfg": 1.0 },

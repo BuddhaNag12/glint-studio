@@ -137,7 +137,10 @@ def _set_node_input(
 # The catalog folder each loader node reads, and the input that names the file.
 LOADERS = {
     "UNETLoader": ("diffusion_models", "unet_name"),
+    "UnetLoaderGGUF": ("diffusion_models", "unet_name"),
+    "UnetLoaderGGUFAdvanced": ("diffusion_models", "unet_name"),
     "CLIPLoader": ("text_encoders", "clip_name"),
+    "CLIPLoaderGGUF": ("text_encoders", "clip_name"),
     "VAELoader": ("vae", "vae_name"),
     "CheckpointLoaderSimple": ("checkpoints", "ckpt_name"),
 }
@@ -149,9 +152,31 @@ def use_model_files(workflow: dict[str, Any], dests: list[str]) -> None:
     shortcut: one file per folder; a workflow with two loaders of a kind (dual CLIP) needs a mapping entry."""
     names = dict(d.split("/", 1) for d in dests)
     for node in workflow.values():
-        folder, key = LOADERS.get(node.get("class_type"), ("", ""))
-        if folder in names and key in node.get("inputs", {}):
-            node["inputs"][key] = names[folder]
+        if not isinstance(node, dict):
+            continue
+        class_type = node.get("class_type")
+        folder, key = LOADERS.get(class_type, ("", ""))
+        inputs = node.get("inputs")
+        if folder not in names or not isinstance(inputs, dict) or key not in inputs:
+            continue
+        filename = names[folder]
+        is_gguf = filename.lower().endswith(".gguf")
+        if class_type == "UNETLoader" and is_gguf:
+            node["class_type"] = "UnetLoaderGGUF"
+            node["inputs"] = {"unet_name": filename}
+        elif class_type in ("UnetLoaderGGUF", "UnetLoaderGGUFAdvanced") and not is_gguf:
+            node["class_type"] = "UNETLoader"
+            node["inputs"] = {"unet_name": filename, "weight_dtype": "default"}
+        elif class_type == "CLIPLoader" and is_gguf:
+            node["class_type"] = "CLIPLoaderGGUF"
+            inputs["clip_name"] = filename
+            inputs.pop("device", None)
+        elif class_type == "CLIPLoaderGGUF" and not is_gguf:
+            node["class_type"] = "CLIPLoader"
+            inputs["clip_name"] = filename
+            inputs.setdefault("device", "default")
+        else:
+            inputs[key] = filename
 
 
 def prepare_workflow(
