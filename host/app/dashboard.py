@@ -37,6 +37,7 @@ from app.local_models import (
     recommend,
     unlockable,
     variant_installed,
+    workflow_model_row,
 )
 from app.model_folders import candidates, count_models, model_roots, normalize, read_settings, save_settings, update_settings
 from app.stats import KEEP_DAYS, Stats, day_bounds
@@ -179,19 +180,27 @@ async def local_models(request: Request) -> dict:
         hw, models, lambda v: variant_installed(roots, v), lambda model_id: measured_speed(request.app.state.settings, model_id)
     )
     models = list(request.app.state.models.values())
-    rows = await asyncio.to_thread(rank, [m for m in models if m.id not in templates])
+    workflow_ids = request.app.state.user_workflows.ids
+    rows = await asyncio.to_thread(rank, [m for m in models if m.id not in templates and m.id not in workflow_ids])
     extra = await asyncio.to_thread(rank, [m for m in models if m.id in templates])
     for row in extra:  # ComfyUI's templates: their own section, not tested here
         row["tier"], row["speed_note"] = "comfyui", None
+    imported = [
+        workflow_model_row(m, await asyncio.to_thread(measured_speed, request.app.state.settings, m.id))
+        for m in models
+        if m.id in workflow_ids
+    ]
     user_ids = request.app.state.user_models.ids
     latest = await asyncio.to_thread(request.app.state.history.latest_by_model)
-    for row in rows + extra:
+    all_rows = rows + extra + imported
+    for row in all_rows:
         row["download"] = downloads.view(row["id"])
-        row["user_added"] = row["id"] in user_ids
+        row["user_added"] = row["id"] in user_ids or row["id"] in workflow_ids
+        row["imported_workflow"] = row["id"] in workflow_ids
         row["latest_history_id"] = latest.get(row["id"])
     return {
         "hardware": hw,
-        "models": rows + extra,
+        "models": all_rows,
         "memory": memory_split(hw),
         "unlock": unlockable(hw, rows),
         "hf_token_set": bool(request.app.state.settings.hf_token.strip()),
@@ -352,7 +361,19 @@ async def system(request: Request) -> dict:
 
 @router.delete("/api/v1/local-models/{model_id}", dependencies=[Depends(require_main_key)])
 async def delete_model(model_id: str, request: Request) -> dict:
-    """Deletes a downloaded model from the app's models folder. Files another installed model uses stay."""
+    """Deletes a downloaded model from the app's models folder, or removes an imported workflow."""
+    if model_id in request.app.state.user_workflows.ids:
+        engine = request.app.state.engine
+        if engine.busy():
+            raise ApiError("bad_params", "Images are being made. Delete the workflow when they finish.")
+        if engine.model == model_id:
+            try:
+                await engine.unload()
+            except ApiError:
+                engine.reset()
+        request.app.state.user_workflows.remove(model_id)
+        return {"deleted": 1, "freed_bytes": 0, "removed": model_id}
+
     model = _local_model(request, model_id)
     if request.app.state.downloads.busy:
         raise ApiError("bad_params", "A model is downloading. Wait for it or cancel it, then delete.")

@@ -165,6 +165,38 @@ def recommend(
     return add_tiers([r for _m, r in rows])
 
 
+def workflow_model_row(model: CatalogModel, s_per_image: float | None = None) -> dict[str, Any]:
+    """Format an imported ComfyUI workflow model (which uses files inside ComfyUI) for /api/v1/local-models."""
+    return {
+        "id": model.id,
+        "name": model.name,
+        "license": model.license.model_dump() if model.license else None,
+        "fit": "great",
+        "reason": "Imported ComfyUI workflow (uses files in ComfyUI).",
+        "precision": "workflow",
+        "min_vram_gb": 0,
+        "bytes": 0,
+        "installed": True,
+        "quality_rank": model.quality_rank,
+        "cost": 0,
+        "s_per_image": s_per_image,
+        "tier": "installed",
+        "speed_note": None,
+        "description": model.description,
+        "categories": model.categories,
+        "requires_hf_token": False,
+        "imported_workflow": True,
+        "user_added": True,
+        "abilities": {
+            "steps": model.defaults.steps,
+            "negative": model.limits.supports_negative,
+            "seed": model.limits.supports_seed,
+            "custom_size": model.limits.custom_size,
+            "max_pixels": model.limits.max_pixels,
+        },
+    }
+
+
 def unlockable(hw: dict, rows: list[dict]) -> list[str]:
     """Models a raised memory guard would let run on the GPU: more than today's budget, within the headroom."""
     if hw["backend"] == "cpu":
