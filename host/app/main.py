@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import json
 import logging
 import re
@@ -41,6 +42,8 @@ from app.bench import router as bench_router
 from app.catalog import ID_PATTERN, CatalogModel, load_catalog, resolve_params, with_user_settings
 from app.catalog_refresh import CatalogRefresh
 from app.catalog_refresh import router as catalog_router
+from app.chats import Chats
+from app.chats import router as chats_router
 from app.comfy_templates import ComfyTemplates
 from app.comfy_client import ComfyClient, ComfyImageOutput, infer_mime_and_ext
 from app.config import Settings
@@ -55,9 +58,10 @@ from app.history import router as history_router
 from app.engine_server import ENGINE_NOT_INSTALLED, idle_minutes
 from app.engine_server import router as engine_server_router
 from app.errors import ApiError, api_error_handler
+from app.hf_search import UserModels
 from app.jobs import Job, JobQueue
 from app.keys import Keys
-from app.local_models import Downloads, load_hardware
+from app.local_models import Downloads, load_hardware, model_installed
 from app.model_folders import get_setting, model_roots, read_settings
 from app.naming import extract_image_title, safe_header_value, title_to_filename_slug
 from app.providers.base import ProviderRequest
@@ -79,6 +83,8 @@ from app.workflow import (
     WorkflowValidationError,
     load_workflow_bundle,
 )
+from app.workflow_import import UserWorkflows, workflow_import_router
+from app.workflow_graph import workflow_graph_router
 
 logger = logging.getLogger(__name__)
 IMAGE_FILENAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*\.(png|jpg|jpeg|webp)$")
@@ -177,6 +183,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         timeout = httpx.Timeout(resolved_settings.request_timeout_seconds, connect=10.0)
         async with httpx.AsyncClient(timeout=timeout) as http_client:
             app.state.settings = resolved_settings
+            app.state.http_client = http_client
             remote_providers, remote_models = load_remote_providers(
                 resolved_settings.providers_file, set(models), http_client
             )
@@ -184,6 +191,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # Adds the models saved by the last online check; the check itself runs after startup.
             app.state.catalog = CatalogRefresh(
                 resolved_settings.catalog_url, resolved_settings.engine_file, app.state.models, http_client
+            )
+            app.state.user_models = UserModels(resolved_settings.engine_file, app.state.models)
+            app.state.user_workflows = UserWorkflows(
+                resolved_settings.engine_file,
+                app.state.models,
+                builtin_workflows_dir=resolved_settings.catalog_dir / "workflows",
             )
             # ComfyUI's own text-to-image templates, read once ComfyUI answers (Discover → More from ComfyUI).
             app.state.templates = ComfyTemplates(
@@ -212,6 +225,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     extra_workflows_dirs=[
                         app.state.catalog.cache_dir and app.state.catalog.cache_dir / "workflows",
                         app.state.templates.workflows_dir,
+                        app.state.user_workflows.workflows_dir,
                     ],
                 ),
                 **remote_providers,
@@ -219,6 +233,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.stats = Stats(resolved_settings.stats_db, resolved_settings.engine_file)
             stats_db = resolved_settings.stats_db
             app.state.history = History(stats_db.parent / "history" if stats_db else None)
+            app.state.chats = Chats(
+                stats_db.parent / "chats.db" if stats_db else None,
+                stats_db.parent / "chats" if stats_db else None,
+            )
             engine_file = resolved_settings.engine_file
             app.state.engine = Engine(
                 app.state.providers["comfyui"],
@@ -234,6 +252,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 app.state.stats.record(job)
                 if get_setting(engine_file, "record_usage", True) is not False:  # the same privacy switch as usage
                     app.state.history.record(job)
+                app.state.chats.record_job(job)
                 app.state.engine.finished(job)
 
             app.state.jobs = JobQueue(
@@ -248,7 +267,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # Downloads get their own client: no overall timeout on a 20 GB file.
             async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as download_client:
                 app.state.downloads = Downloads(
-                    download_client, resolved_settings.models_dir or Path("models"), engine_file=resolved_settings.engine_file
+                    download_client,
+                    resolved_settings.models_dir or Path("models"),
+                    engine_file=resolved_settings.engine_file,
+                    hf_token=resolved_settings.hf_token,
                 )
                 watcher = asyncio.create_task(app.state.engine.watch())
                 online = app.state.catalog.enabled()  # the template scan looks up file sizes on Hugging Face
@@ -266,6 +288,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if getattr(app.state, "bench", None):
                         app.state.bench.cancel()
                     await app.state.jobs.shutdown()
+                    app.state.chats.db.close()
                     app.state.stats.db.close()
 
     app = FastAPI(
@@ -293,14 +316,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(bench_router)
     app.include_router(mcp_router)
     app.include_router(history_router)
+    app.include_router(chats_router)
     app.include_router(net_settings_router)
     app.include_router(catalog_router)
+    app.include_router(workflow_import_router)
+    app.include_router(workflow_graph_router)
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-API-Key"],
         expose_headers=[
             "Content-Disposition",
@@ -347,9 +373,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/v1/models", dependencies=[Depends(require_api_key)])
     async def list_models(request: Request) -> dict:
+        cfg: Settings = request.app.state.settings
         models: dict[str, CatalogModel] = request.app.state.models
+        roots = await asyncio.to_thread(model_roots, cfg.models_dir, cfg.engine_file)
         cloud = "cloud" in request.state.key.scopes  # a key that can't use cloud models doesn't see them
-        return {"models": [m.model_dump(mode="json") for m in models.values() if cloud or not m.cloud]}
+        return {
+            "models": [
+                m.model_dump(mode="json")
+                | {"available": True if (m.cloud or m.provider != "comfyui" or not m.variants) else model_installed(roots, m)}
+                for m in models.values()
+                if cloud or not m.cloud
+            ]
+        }
 
     @app.get("/api/v1/styles", dependencies=[Depends(require_api_key)])
     async def list_styles(request: Request) -> dict:
@@ -418,8 +453,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ApiError("provider_down", f"No '{job.model.provider}' provider is set up.")
         key = _check_key(request, cloud=job.model.cloud, n=job.params.n)
         jobs: JobQueue = request.app.state.jobs
+        def _run_generate(on_progress, on_preview, on_node):
+            sig = inspect.signature(provider.generate)
+            if "on_node" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                return provider.generate(job, on_progress, on_preview, on_node)
+            return provider.generate(job, on_progress, on_preview)
+
         return jobs.submit(
-            lambda on_progress, on_preview: provider.generate(job, on_progress, on_preview),
+            _run_generate,
             model=job.model.id,
             prompt=user_prompt,
             response_format=response_format,
@@ -609,7 +652,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 workflow_template, mapping = load_workflow_bundle(cfg.workflows_dir, body.workflow)
                 key = _check_key(request, cloud=False, n=1)
                 job = jobs.submit(
-                    lambda on_progress, on_preview: comfy.run_workflow(workflow_template, mapping, body, on_progress, on_preview),
+                    lambda on_progress, on_preview, on_node: comfy.run_workflow(
+                        workflow_template, mapping, body, on_progress, on_preview, on_node
+                    ),
                     model=body.workflow,
                     prompt=body.prompt,
                     response_format="legacy",

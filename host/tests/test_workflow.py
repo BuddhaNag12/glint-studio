@@ -9,10 +9,12 @@ import pytest
 
 from app.schemas import GenerateRequest
 from app.workflow import (
+    LOADERS,
     WorkflowNotFoundError,
     WorkflowValidationError,
     load_workflow_bundle,
     prepare_workflow,
+    use_model_files,
 )
 from tools.inspect_workflow import _detect_mapping, inspect_workflow_file
 
@@ -156,3 +158,63 @@ def test_catalog_z_image_workflow_uses_preview_image_and_takes_the_prompt_direct
     assert isinstance(used_seed, int)
     assert prepared["70"]["inputs"]["steps"] == 6
     assert prepared["67"]["inputs"]["text"] == prompt
+
+
+def test_use_model_files_switches_between_safetensors_and_gguf_loaders() -> None:
+    assert LOADERS["UnetLoaderGGUF"] == ("diffusion_models", "unet_name")
+    assert LOADERS["UnetLoaderGGUFAdvanced"] == ("diffusion_models", "unet_name")
+    assert LOADERS["CLIPLoaderGGUF"] == ("text_encoders", "clip_name")
+
+    workflows_dir = Path(__file__).resolve().parents[2] / "catalog" / "workflows"
+    wf, _ = load_workflow_bundle(workflows_dir, "z-image-turbo")
+
+    # Switching to GGUF replaces UNETLoader -> UnetLoaderGGUF (dropping weight_dtype)
+    # and CLIPLoader -> CLIPLoaderGGUF (keeping type, dropping device).
+    use_model_files(
+        wf,
+        [
+            "diffusion_models/z_image_turbo-Q4_K_M.gguf",
+            "text_encoders/Qwen3-4B-Q4_K_M.gguf",
+            "vae/ae.safetensors",
+        ],
+    )
+    assert wf["66"]["class_type"] == "UnetLoaderGGUF"
+    assert wf["66"]["inputs"] == {"unet_name": "z_image_turbo-Q4_K_M.gguf"}
+    assert wf["62"]["class_type"] == "CLIPLoaderGGUF"
+    assert wf["62"]["inputs"] == {"clip_name": "Qwen3-4B-Q4_K_M.gguf", "type": "lumina2"}
+    assert wf["63"]["inputs"] == {"vae_name": "ae.safetensors"}
+
+    # Switching back to safetensors restores UNETLoader and CLIPLoader cleanly.
+    use_model_files(
+        wf,
+        [
+            "diffusion_models/z_image_turbo_bf16.safetensors",
+            "text_encoders/qwen_3_4b.safetensors",
+            "vae/ae.safetensors",
+        ],
+    )
+    assert wf["66"]["class_type"] == "UNETLoader"
+    assert wf["66"]["inputs"] == {"unet_name": "z_image_turbo_bf16.safetensors", "weight_dtype": "default"}
+    assert wf["62"]["class_type"] == "CLIPLoader"
+    assert wf["62"]["inputs"] == {"clip_name": "qwen_3_4b.safetensors", "type": "lumina2", "device": "default"}
+
+    # UnetLoaderGGUFAdvanced keeps its advanced inputs for .gguf files and reverts to UNETLoader for .safetensors.
+    adv = {
+        "1": {
+            "class_type": "UnetLoaderGGUFAdvanced",
+            "inputs": {
+                "unet_name": "old.gguf",
+                "dequant_dtype": "bfloat16",
+                "patch_dtype": "default",
+                "patch_on_device": True,
+            },
+        }
+    }
+    use_model_files(adv, ["diffusion_models/new-Q8_0.gguf"])
+    assert adv["1"]["class_type"] == "UnetLoaderGGUFAdvanced"
+    assert adv["1"]["inputs"]["unet_name"] == "new-Q8_0.gguf"
+    assert adv["1"]["inputs"]["patch_on_device"] is True
+
+    use_model_files(adv, ["diffusion_models/new.safetensors"])
+    assert adv["1"]["class_type"] == "UNETLoader"
+    assert adv["1"]["inputs"] == {"unet_name": "new.safetensors", "weight_dtype": "default"}

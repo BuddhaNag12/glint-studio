@@ -28,8 +28,9 @@ jobs:
       - run: uv pip install -e .
       # The same checks the app runs: a broken entry fails here instead of on people's computers.
       - run: uv run --no-sync python -m app.catalog_refresh build ../catalog > ../catalog.json
+      - run: sha256sum ../catalog.json | awk '{print $1 "  catalog.json"}' > ../catalog.json.sha256
       - name: Upload to the catalog release
         run: |
           gh release view catalog >/dev/null 2>&1 || gh release create catalog --prerelease --latest=false \
             --title "Model catalog" --notes "Models the app adds at start. Updated on every catalog change; not an app release."
-          gh release upload catalog ../catalog.json --clobber
+          gh release upload catalog ../catalog.json ../catalog.json.sha256 --clobber

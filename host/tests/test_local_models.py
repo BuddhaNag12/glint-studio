@@ -98,6 +98,25 @@ def test_shipped_catalog_runs_great_on_8gb_gpus_and_16gb_macs() -> None:
     assert pick(hw("mps", 9.6, 16, 500), zimage) == ("great", "int8")  # the scan budgets 60% of 16 GB
 
 
+def test_shipped_catalog_picks_gguf_for_lower_vram_gpus() -> None:
+    models = load_catalog(CATALOG)
+    zimage = models["z-image-turbo"]
+    qwen = models["qwen-image"]
+    assert pick(hw("cuda", 6, 16, 500), zimage) == ("great", "gguf-q4")
+    assert pick(hw("cpu", 0, 16, 500), zimage) == ("slow", "gguf-q4")
+    assert pick(hw("cuda", 20, 64, 500), qwen) == ("great", "gguf-q4")
+    assert pick(hw("mps", 19.2, 32, 500), qwen) == ("great", "gguf-q4")
+    assert pick(hw("cuda", 24, 64, 500), qwen) == ("great", "fp8")
+
+
+def test_shipped_catalog_picks_qwen_image_on_24gb_gpu() -> None:
+    catalog = list(load_catalog(CATALOG).values())
+    assert recommend(hw("cuda", 24, 64, 500), catalog)[0]["id"] == "qwen-image"
+    assert recommend(hw("cuda", 16, 32, 500), catalog)[0]["id"] == "flux-dev"
+    assert recommend(hw("cuda", 8, 16, 500), catalog)[0]["id"] == "z-image-turbo"
+    assert recommend(hw("mps", 9.6, 16, 500), catalog)[0]["id"] == "z-image-turbo"
+
+
 # --- downloads ---
 
 BODY = b"glint test model" * 1000
@@ -335,6 +354,22 @@ def test_stats_and_system(tmp_path: Path) -> None:
         assert local["models"][0]["id"] == "z-image-turbo"
         assert client.get("/api/v1/local-models").status_code == 401
         assert client.post("/api/v1/local-models/nope/download", headers=AUTH).status_code == 404
+
+
+def test_local_models_includes_latest_history_preview_id(tmp_path: Path) -> None:
+    stats_db = tmp_path / "data" / "stats.db"
+    app, fake, _ = _setup_test_app(tmp_path, stats_db=stats_db, models_dir=tmp_path / "models")
+    with TestClient(app) as client:
+        app.state.providers["comfyui"].client = fake
+        before = {m["id"]: m for m in client.get("/api/v1/local-models", headers=AUTH).json()["models"]}
+        assert before["z-image-turbo"]["latest_history_id"] is None
+
+        res = client.post("/v1/images/generations", json={"prompt": "a glowing lantern", "response_format": "b64_json"}, headers=AUTH)
+        assert res.status_code == 200
+        after = {m["id"]: m for m in client.get("/api/v1/local-models", headers=AUTH).json()["models"]}
+        item_id = after["z-image-turbo"]["latest_history_id"]
+        assert isinstance(item_id, str) and len(item_id) > 10
+        assert client.get(f"/api/v1/history/{item_id}", headers=AUTH).json()["b64_json"]
         assert client.delete("/api/v1/local-models/nope", headers=AUTH).status_code == 404
         assert client.delete("/api/v1/local-models/nope").status_code == 401
 
@@ -387,3 +422,50 @@ def test_delete_keeps_files_another_installed_model_uses(tmp_path: Path) -> None
     assert own / "vae/ae.st" in deletable_files(own, roots, a, [a, b, c])
     # A model that lives only in a linked folder has nothing of ours to delete.
     assert deletable_files(own, roots, c, [a, b, c]) == []
+
+
+def test_hf_token_only_goes_to_huggingface_and_401_explains(tmp_path: Path) -> None:
+    from app import net
+
+    hf_url = "https://huggingface.co/org/repo/resolve/main/m.safetensors"
+    v = Variant(precision="fp8", min_vram_gb=0, files=[ModelFile(url=hf_url, sha256=SHA, bytes=len(BODY), dest="vae/m.safetensors")])
+    engine_file = tmp_path / "engine.json"
+    seen: list[tuple[str, str | None]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append((str(req.url), req.headers.get("authorization")))
+        if "reject" in req.headers.get("authorization", ""):
+            return httpx.Response(401)
+        return httpx.Response(200, content=BODY)
+
+    async def run(source: str, token: str) -> dict:
+        engine_file.write_text(json.dumps({"downloads": {"source": source}}))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            d = Downloads(client, tmp_path / f"{source}_{token}", engine_file=engine_file, hf_token=token)
+            d.start("gated", v)
+            await d._task
+            return d.view("gated")
+
+    # Hugging Face gets the Bearer token.
+    assert asyncio.run(run("huggingface", "hf_good"))["status"] == "done"
+    assert seen[-1] == (hf_url, "Bearer hf_good")
+    # ModelScope never gets the Hugging Face token.
+    assert asyncio.run(run("modelscope", "hf_good"))["status"] == "done"
+    assert seen[-1] == ("https://modelscope.cn/models/org/repo/resolve/master/m.safetensors", None)
+    # 401 from Hugging Face explains how to fix it.
+    failed = asyncio.run(run("huggingface", "hf_reject"))
+    assert failed["status"] == "failed" and "Settings → Downloads" in failed["error"]
+    assert net.DEFAULT.source == "huggingface"
+
+
+def test_hf_token_status_is_exposed_without_leaking_secret(tmp_path: Path) -> None:
+    engine_file = tmp_path / "engine.json"
+    engine_file.write_text("{}")
+    app, _, _ = _setup_test_app(tmp_path, engine_file=engine_file, hf_token="hf_super_secret_value")
+    with TestClient(app, client=LOCAL) as client:
+        dl = client.get("/api/v1/settings/downloads", headers=AUTH).json()
+        assert dl["hf_token_set"] is True
+        assert "hf_super_secret_value" not in json.dumps(dl)
+        lm = client.get("/api/v1/local-models", headers=AUTH).json()
+        assert lm["hf_token_set"] is True
+        assert "hf_super_secret_value" not in json.dumps(lm)

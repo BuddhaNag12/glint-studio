@@ -1,6 +1,37 @@
-import { FormEvent, KeyboardEvent, useEffect, useState } from "react";
-import { api, gb, Hardware } from "./api";
+import { DiceFive, GitBranch, HardDrive, ShieldCheck, ShieldWarning } from "@phosphor-icons/react";
+import { CSSProperties, FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
+import { api, gb, Hardware, JobEvent, onJobEvents } from "./api";
+import { imageOf } from "./History";
 import { Alert, Fit, FitGauge, FitLabel, Icon, IconName, Modal, PageHeader, Progress, Tabs, useConfirm } from "./ui";
+import WorkflowImportModal from "./WorkflowImportModal";
+import { WorkflowModal } from "./WorkflowGraph";
+
+// Each shipped model's sample preview (src/dashboard/models/<id>.jpg).
+const MODEL_PREVIEWS = import.meta.glob("./models/*.jpg", { eager: true, query: "?url", import: "default" }) as Record<string, string>;
+const samplePreviewOf = (id: string): string | undefined => MODEL_PREVIEWS[`./models/${id}.jpg`];
+
+const SAMPLE_INFO: Record<string, { prompt: string; spec: string }> = {
+  "z-image-turbo": {
+    prompt: 'Cozy rainy Tokyo coffee shop storefront at twilight with warm interior lights and a glowing neon sign reading "COFFEE 24H", 35mm lens',
+    spec: "1024×1024 · 6 steps · cfg 1.0",
+  },
+  "dreamshaper-8-lcm": {
+    prompt: "Sunlit floating island library with waterfalls, golden cumulus clouds, glowing lantern windows, detailed ink-and-paint fantasy illustration",
+    spec: "512×512 · 6 steps · cfg 1.5",
+  },
+  "flux-schnell": {
+    prompt: "Minimalist Scandinavian birch studio desk by a sunny window, ceramic coffee mug, small succulent in terracotta pot, open sketchbook",
+    spec: "1024×1024 · 4 steps · cfg 1.0",
+  },
+  "flux-dev": {
+    prompt: "Artisan watchmaker's wooden workbench illuminated by a warm brass task lamp, intricate pocket watch gears and loupe, shallow depth of field",
+    spec: "1024×1024 · 20 steps · guidance 3.5",
+  },
+  "qwen-image": {
+    prompt: 'Lantern-lit dusk alley market with a traditional wooden tea house, crisp "TEA HOUSE" wood sign and glowing "茶館" neon signage',
+    spec: "1328×1328 · 30 steps · cfg 4.0",
+  },
+};
 
 // Mirror recommend_one(), add_tiers(), memory_split() and Downloads.view() in host/app/local_models.py.
 type Download = { status: "downloading" | "done" | "failed" | "cancelled"; done: number; total: number; verifying: boolean; error: string | null };
@@ -22,10 +53,15 @@ type LocalModel = {
   download: Download | null;
   description: string;
   categories: Category[];
+  requires_hf_token?: boolean;
+  user_added?: boolean;
+  imported_workflow?: boolean;
+  latest_history_id?: string | null;
   abilities: { steps: number | null; negative: boolean; seed: boolean; custom_size: boolean; max_pixels: number | null };
 };
 type Category = "photo" | "art" | "text";
 type Memory = { unified: boolean; total_gb: number; models_gb: number; headroom_gb: number; system_gb: number };
+type PreviewState = { model: LocalModel; src: string; source: "sample" | "yours"; prompt?: string; spec?: string };
 
 type Section = [Tier, string, string, IconName];
 const TIERS: Section[] = [
@@ -37,12 +73,12 @@ const TIERS: Section[] = [
 // Templates that come with ComfyUI (host/app/comfy_templates.py), below the app's own models.
 const COMFYUI: Section = ["comfyui", "From ComfyUI's templates", "They run here, but aren't tested in Glint Studio yet", "box"];
 const FILTERS = [
-  ["all", "All", "grid"],
-  ["photo", "Photo", "camera"],
-  ["art", "Anime & art", "palette"],
-  ["text", "Text in images", "text"],
-  ["fast", "Few steps", "bolt"],
-] as const satisfies readonly (readonly [string, string, IconName])[];
+  ["all", "All", "Every local model", "grid"],
+  ["photo", "Photo", "Realistic scenes", "camera"],
+  ["art", "Anime & art", "Illustrated & painterly", "palette"],
+  ["text", "Text in images", "Signs & typography", "text"],
+  ["fast", "Few steps", "Under 8 steps", "bolt"],
+] as const satisfies readonly (readonly [string, string, string, IconName])[];
 type Filter = (typeof FILTERS)[number][0];
 const FAST_STEPS = 8;
 const fast = (m: LocalModel) => m.abilities.steps !== null && m.abilities.steps <= FAST_STEPS;
@@ -53,7 +89,8 @@ const SPEED = ["Slowest", "Slower", "Medium", "Faster", "Fastest"];
 /** 1 to 5 by estimated time per image, against the other models that run here. Log scale: costs span
  * orders of magnitude. A model that spills out of GPU memory is the slowest whatever its size. */
 function speedLevels(models: LocalModel[]): Map<string, number> {
-  const runs = models.filter(runsHere);
+  const runs = models.filter((m) => runsHere(m) && m.cost > 0);
+  if (!runs.length) return new Map();
   const logs = runs.map((m) => Math.log(Math.max(m.cost, 1)));
   const lo = Math.min(...logs);
   const hi = Math.max(...logs);
@@ -66,18 +103,24 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
   const [hw, setHw] = useState<Hardware | null>(null);
   const [memory, setMemory] = useState<Memory | null>(null);
   const [unlock, setUnlock] = useState<string[]>([]);
+  const [hfTokenSet, setHfTokenSet] = useState<boolean>(false);
   const [editing, setEditing] = useState<LocalModel | null>(null);
+  const [workflowModel, setWorkflowModel] = useState<LocalModel | null>(null);
+  const [activeJobs, setActiveJobs] = useState<Record<string, JobEvent>>({});
+  const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [importing, setImporting] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const [error, setError] = useState<string | null>(null);
   const confirm = useConfirm();
 
   const refresh = () =>
-    api<{ hardware: Hardware; models: LocalModel[]; memory: Memory; unlock: string[] }>("/api/v1/local-models").then(
+    api<{ hardware: Hardware; models: LocalModel[]; memory: Memory; unlock: string[]; hf_token_set?: boolean }>("/api/v1/local-models").then(
       (r) => {
         setModels(r.models);
         setHw(r.hardware);
         setMemory(r.memory);
         setUnlock(r.unlock);
+        setHfTokenSet(!!r.hf_token_set);
         setError(null);
       },
       (e) => setError(e.message),
@@ -91,6 +134,19 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
     return () => window.removeEventListener("focus", refresh);
   }, []);
   useEffect(() => {
+    return onJobEvents((e) => {
+      setActiveJobs((prev) => {
+        if (e.event === "done" || e.event === "failed" || e.event === "cancelled") {
+          if (!(e.model in prev)) return prev;
+          const next = { ...prev };
+          delete next[e.model];
+          return next;
+        }
+        return { ...prev, [e.model]: e };
+      });
+    });
+  }, []);
+  useEffect(() => {
     if (!busy) return;
     const t = setInterval(refresh, 1000);
     return () => clearInterval(t);
@@ -102,10 +158,21 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
   const remove = async (m: LocalModel) => {
     const ok = await confirm.ask({
       title: `Delete ${m.name}?`,
-      body: `Frees up to ${gb(m.bytes)}. Files another installed model uses stay. You can download it again later.`,
+      body: m.imported_workflow
+        ? "Removes this imported workflow from Glint Studio. Model files inside ComfyUI stay untouched."
+        : `Frees up to ${gb(m.bytes)}. Files another installed model uses stay. You can download it again later.`,
       action: "Delete",
     });
-    if (ok) api(`/api/v1/local-models/${m.id}`, { method: "DELETE" }).then(refresh, (e) => setError(e.message));
+    if (ok) {
+      api(m.imported_workflow ? `/api/v1/workflows/${m.id}` : `/api/v1/local-models/${m.id}`, { method: "DELETE" }).then(
+        refresh,
+        (e) => setError(e.message),
+      );
+    }
+  };
+
+  const removeEntry = async (m: LocalModel) => {
+    await api(`/api/v1/local-models/search/${m.id}`, { method: "DELETE" }).then(refresh, (e) => setError(e.message));
   };
 
   const installed = models?.filter((m) => m.installed) ?? [];
@@ -113,8 +180,20 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
   const budget = hw && hw.backend !== "cpu" && hw.vram_budget_gb > 0 ? hw.vram_budget_gb : 0;
   const d = active?.download;
   const speed = speedLevels(models ?? []);
-  const props = (m: LocalModel): RowProps => ({ m, budget, busy, act, speed: speed.get(m.id), onSettings: () => setEditing(m), onDelete: () => remove(m) });
-  const row = (m: LocalModel) => <ModelRow key={m.id} {...props(m)} />;
+  const props = (m: LocalModel): RowProps => ({
+    m,
+    budget,
+    busy,
+    hfTokenSet,
+    act,
+    speed: speed.get(m.id),
+    onSettings: () => setEditing(m),
+    onWorkflow: () => setWorkflowModel(m),
+    onDelete: () => remove(m),
+    onRemoveEntry: m.user_added && !m.installed ? () => removeEntry(m) : undefined,
+    onPreview: setPreview,
+  });
+  const card = (m: LocalModel, first = false) => <ModelCard key={m.id} first={first} {...props(m)} />;
   const shown = models?.filter((m) => matches(m, filter)) ?? [];
   const wontRun = shown.filter((m) => !runsHere(m));
   const tierSection = ([tier, title, cap, icon]: Section) => {
@@ -123,15 +202,9 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
       rows.length > 0 && (
         <section key={tier} className="tier" aria-labelledby={`tier-${tier}`}>
           <SectionHead id={`tier-${tier}`} icon={icon} title={title} cap={cap} />
-          {tier === "best" ? (
-            <div className="pick-grid">
-              {rows.map((m, i) => (
-                <PickCard key={m.id} first={i === 0 && filter === "all"} {...props(m)} />
-              ))}
-            </div>
-          ) : (
-            <div className="card list-card">{rows.map(row)}</div>
-          )}
+          <div className="model-grid">
+            {rows.map((m, i) => card(m, tier === "best" && i === 0 && filter === "all"))}
+          </div>
         </section>
       )
     );
@@ -141,15 +214,21 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
   return (
     <>
       <PageHeader title="Models" lead="Image models picked to fit this computer">
-        <Tabs
-          label="Show"
-          value={tab}
-          onChange={(t) => (location.hash = `models/${t}`)}
-          options={[
-            ["discover", "Discover"],
-            ["installed", <span key="i" className="num">Installed ({installed.length})</span>],
-          ]}
-        />
+        <div className="page-head-actions">
+          <button type="button" className="small" onClick={() => setImporting(true)}>
+            <Icon name="plus" size={16} />
+            Import workflow
+          </button>
+          <Tabs
+            label="Show"
+            value={tab}
+            onChange={(t) => (location.hash = `models/${t}`)}
+            options={[
+              ["discover", "Discover"],
+              ["installed", <span key="i" className="num">Installed ({installed.length})</span>],
+            ]}
+          />
+        </div>
       </PageHeader>
 
       {error && <Alert>{error}</Alert>}
@@ -172,33 +251,42 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
       )}
 
       {tab === "installed" || !models?.length ? (
-        <section className="card list-card" aria-labelledby="list-title">
-          <div className="card-head">
-            <h2 id="list-title">{tab === "installed" ? "On this computer" : "Recommended for you"}</h2>
-            <span className="cap">Downloads resume if they stop, and every file is checked</span>
+        <section className="tier" aria-labelledby="list-title">
+          <div className="card list-card">
+            <div className="card-head">
+              <h2 id="list-title">{tab === "installed" ? "On this computer" : "Recommended for you"}</h2>
+              <span className="cap">Downloads resume if they stop, and every file is checked</span>
+            </div>
+            {models === null && !error && <p className="model-row muted">Checking what fits…</p>}
+            {models && (tab === "installed" ? installed : models).length === 0 && (
+              <p className="model-row muted">{tab === "installed" ? "Nothing installed yet. Pick one from Discover." : "The catalog has no local models."}</p>
+            )}
           </div>
-          {models === null && !error && <p className="model-row muted">Checking what fits…</p>}
-          {models && (tab === "installed" ? installed : models).length === 0 && (
-            <p className="model-row muted">{tab === "installed" ? "Nothing installed yet. Pick one from Discover." : "The catalog has no local models."}</p>
-          )}
-          {tab === "installed" && installed.map(row)}
+          {tab === "installed" && installed.length > 0 && <div className="model-grid">{installed.map((m) => card(m))}</div>}
         </section>
       ) : (
         <>
-          <fieldset className="filter-bar">
+          <fieldset className="good-for">
             <legend className="sr-only">Good for</legend>
-            <span className="filter-label" aria-hidden="true">
-              Good for
-            </span>
-            <div className="chip-row">
-              {FILTERS.map(([id, label, icon]) => {
+            <div className="good-for-head">
+              <span className="filter-label" aria-hidden="true">
+                Good for
+              </span>
+              <span className="cap">Filter models by what you want to make</span>
+            </div>
+            <div className="good-for-grid">
+              {FILTERS.map(([id, label, hint, icon]) => {
                 const count = models.filter((m) => matches(m, id)).length;
                 return (
                   (count > 0 || id === filter) && (
-                    <label key={id} className="chip">
+                    <label key={id} className="good-for-card" title={hint}>
                       <input type="radio" name="model-filter" checked={filter === id} onChange={() => setFilter(id)} />
-                      <Icon name={icon} size={16} />
-                      {label}
+                      <span className="good-for-icon" aria-hidden="true">
+                        <Icon name={icon} size={16} />
+                      </span>
+                      <span className="good-for-text">
+                        <strong>{label}</strong>
+                      </span>
                       <span className="count num">{count}</span>
                     </label>
                   )
@@ -225,11 +313,11 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
                     <h2>
                       Won't run on this computer <span className="num muted">({wontRun.length})</span>
                     </h2>
-                    <span className="cap">Not enough memory or disk. Each row says what it needs</span>
+                    <span className="cap">Not enough memory or disk. Each card says what it needs</span>
                   </div>
                   <Icon name="chevron" size={16} />
                 </summary>
-                {wontRun.map(row)}
+                <div className="model-grid wont-grid">{wontRun.map((m) => card(m))}</div>
               </details>
             </section>
           )}
@@ -238,9 +326,28 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
       {tab === "discover" && models && models.length > 0 && (
         <p className="cap">Speed compares the models on this page, estimated from their size, steps and image size. Run Bench to measure one.</p>
       )}
+      {tab === "discover" && <HfSearch onAdded={refresh} onImport={() => setImporting(true)} />}
       {tab === "discover" && <CatalogLine onAdded={refresh} />}
       {tab === "installed" && <ComfyFolders onFolders={refresh} />}
       {editing && <ModelSettings model={editing} onClose={() => setEditing(null)} />}
+      {workflowModel && (
+        <WorkflowModal
+          modelId={workflowModel.id}
+          modelName={workflowModel.name}
+          activeJob={activeJobs[workflowModel.id] ?? null}
+          onClose={() => setWorkflowModel(null)}
+        />
+      )}
+      {preview && <PreviewModal preview={preview} onClose={() => setPreview(null)} />}
+      {importing && (
+        <WorkflowImportModal
+          onClose={() => setImporting(false)}
+          onImported={() => {
+            refresh();
+            location.hash = "models/installed";
+          }}
+        />
+      )}
       {confirm.dialog}
     </>
   );
@@ -299,10 +406,14 @@ type RowProps = {
   m: LocalModel;
   budget: number;
   busy: boolean;
+  hfTokenSet: boolean;
   act: (id: string, method: "POST" | "DELETE") => void;
   speed: number | undefined; // speedLevels(); none for a model that won't run
   onSettings: () => void;
+  onWorkflow: () => void;
   onDelete: () => void;
+  onRemoveEntry?: () => void;
+  onPreview: (p: PreviewState) => void;
 };
 
 function SectionHead({ id, icon, title, cap }: { id: string; icon: IconName; title: string; cap: string }) {
@@ -319,68 +430,148 @@ function SectionHead({ id, icon, title, cap }: { id: string; icon: IconName; tit
   );
 }
 
-function ModelRow({ m, budget, busy, act, speed, onSettings, onDelete }: RowProps) {
-  const dl = m.download;
+const FIT_BADGE: Record<Fit, string> = {
+  great: "Runs great",
+  slow: "Runs slow",
+  wont_fit: "Won't fit",
+};
+
+const CAT_ICON: Record<Category, IconName> = {
+  photo: "camera",
+  art: "palette",
+  text: "text",
+};
+
+function ModelPreview({ m, first, onPreview }: { m: LocalModel; first: boolean; onPreview: (p: PreviewState) => void }) {
+  const sample = samplePreviewOf(m.id);
+  const info = SAMPLE_INFO[m.id];
+  const [yours, setYours] = useState<string | null>(null);
+  const [mode, setMode] = useState<"yours" | "sample">(m.latest_history_id ? "yours" : "sample");
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const id = m.latest_history_id;
+    const el = ref.current;
+    if (!id || !el) return void setYours(null);
+    let live = true;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (!entries[0].isIntersecting) return;
+        io.disconnect();
+        imageOf(id).then((b64) => live && setYours(`data:image/png;base64,${b64}`), () => {});
+      },
+      { rootMargin: "200px" },
+    );
+    io.observe(el);
+    return () => {
+      live = false;
+      io.disconnect();
+    };
+  }, [m.latest_history_id]);
+
+  const showYours = Boolean(yours && (mode === "yours" || !sample));
+  const activeSrc = showYours ? yours! : sample;
+  const activeMode: "yours" | "sample" = showYours ? "yours" : "sample";
+  const badgeText = first ? "Best match" : m.installed ? "Installed" : FIT_BADGE[m.fit];
+  const iconName: IconName = m.categories[0] ? CAT_ICON[m.categories[0]] : "image";
+
   return (
-    <div className={m.fit === "wont_fit" && !m.installed ? "model-row off" : "model-row"}>
-      <div className="model-head">
-        <div className="model-name">
-          <strong>{m.name}</strong>
-          <Tags m={m} />
-        </div>
-        <div className="model-actions">
-          <ModelActions m={m} busy={busy} act={act} onSettings={onSettings} onDelete={onDelete} />
-        </div>
-      </div>
-      <div className="model-body">
-        <div className="model-meta">
-          {m.description && <span className="small">{m.description}</span>}
-          <Abilities m={m} />
-          <span className="muted small num">
-            {m.reason.replace(/\.$/, "")} · {gb(m.bytes)} on disk
+    <div ref={ref} className="model-preview">
+      {activeSrc ? (
+        <button
+          type="button"
+          className="model-preview-hit"
+          aria-label={`Preview output from ${m.name}`}
+          onClick={() =>
+            onPreview({
+              model: m,
+              src: activeSrc,
+              source: activeMode,
+              prompt: activeMode === "sample" ? info?.prompt : undefined,
+              spec: activeMode === "sample" ? info?.spec : undefined,
+            })
+          }
+        >
+          <img src={activeSrc} alt={`${m.name} preview`} loading="lazy" />
+          <span className="model-preview-caption">
+            <span>{activeMode === "yours" ? "Your latest image" : info?.spec ?? "Sample output"}</span>
+            <span>Preview</span>
           </span>
-          {(m.speed_note || m.s_per_image) && (
-            <span className="muted small num">
-              {[m.speed_note, m.s_per_image && `${m.s_per_image.toFixed(1)} s per image, measured`].filter(Boolean).join(" · ")}
-            </span>
-          )}
-          {dl?.status === "failed" && dl.error && <span className="error small">{dl.error}</span>}
+        </button>
+      ) : (
+        <div className={`model-preview-fallback ${m.categories[0] ?? (m.imported_workflow ? "text" : "default")}`}>
+          <div className="model-preview-emblem" aria-hidden="true">
+            {m.imported_workflow ? <GitBranch size={24} weight="duotone" /> : <Icon name={iconName} size={24} />}
+          </div>
+          <div className="model-preview-fallback-meta">
+            <div className="model-preview-fallback-chips">
+              <span className="model-preview-chip">{m.imported_workflow ? "Custom workflow" : m.precision}</span>
+              {m.abilities.steps !== null && <span className="model-preview-chip">{m.abilities.steps} steps</span>}
+            </div>
+            <span className="cap">Preview generates on first image</span>
+          </div>
         </div>
-        <FitBlock m={m} budget={budget} speed={speed} />
-      </div>
+      )}
+      <span className={first ? "model-preview-badge best" : "model-preview-badge"}>
+        {first && <Icon name="star" size={12} />}
+        {badgeText}
+      </span>
+      {yours && sample && (
+        <div className="model-preview-toggle" role="group" aria-label="Preview source">
+          <button type="button" aria-pressed={activeMode === "yours"} onClick={() => setMode("yours")}>
+            Yours
+          </button>
+          <button type="button" aria-pressed={activeMode === "sample"} onClick={() => setMode("sample")}>
+            Sample
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
-/** A top pick, as a card: what it's good for, how fast and how much memory, and one button. */
-function PickCard({ m, first, budget, busy, act, speed, onSettings, onDelete }: RowProps & { first: boolean }) {
+/** A lively, compact model card: visual preview, icon-first specs, pinned fit/footer, and download fill animation. */
+function ModelCard({ m, first, budget, busy, hfTokenSet, act, speed, onSettings, onWorkflow, onDelete, onRemoveEntry, onPreview }: RowProps & { first: boolean }) {
   const dl = m.download;
+  const off = m.fit === "wont_fit" && !m.installed;
+  const downloading = dl?.status === "downloading";
+  const dlRatio = downloading && dl.total ? Math.min(1, Math.max(0, dl.done / dl.total)) : 0;
+  const dlPct = Math.round(dlRatio * 100);
+  const dlStyle = downloading ? ({ "--dl-pct": `${dlPct}%`, "--dl-ratio": String(dlRatio) } as CSSProperties) : undefined;
+  const sizeLabel = m.imported_workflow ? "ComfyUI files" : gb(m.bytes);
+  const sizeTitle = m.installed ? (m.imported_workflow ? "Uses ComfyUI files" : `${gb(m.bytes)} on disk`) : `${gb(m.bytes)} download`;
   return (
-    <article className={first ? "card pick first" : "card pick"} aria-labelledby={`pick-${m.id}`}>
-      {first && (
-        <span className="best-badge">
-          <Icon name="star" size={14} />
-          Best match
-        </span>
-      )}
-      <div className="pick-main">
-        <div className="pick-title">
-          <h3 id={`pick-${m.id}`}>{m.name}</h3>
-          {m.description && <span className="small muted">{m.description}</span>}
+    <article
+      className={`card model-card${first ? " first" : ""}${off ? " off" : ""}${downloading ? " downloading" : ""}`}
+      style={dlStyle}
+      aria-labelledby={`model-${m.id}`}
+    >
+      {downloading && <div className="card-dl-fill" aria-hidden="true" />}
+      <ModelPreview m={m} first={first} onPreview={onPreview} />
+      <div className="model-card-body">
+        <div className="model-card-title">
+          <h3 id={`model-${m.id}`}>{m.name}</h3>
+          <div className="meta-badges">
+            <Tags m={m} hfTokenSet={hfTokenSet} />
+          </div>
         </div>
-        <div className="model-name">
-          <Tags m={m} />
-        </div>
+        {m.description && (
+          <p className="model-desc" title={m.description}>
+            {m.description}
+          </p>
+        )}
         <Abilities m={m} />
-        {m.fit !== "great" && <span className="muted small">{m.reason}</span>}
         {dl?.status === "failed" && dl.error && <span className="error small">{dl.error}</span>}
-      </div>
-      <div className="pick-side">
-        <FitBlock m={m} budget={budget} speed={speed} />
-        <div className="pick-foot">
-          <span className="muted small num">{m.installed ? `${gb(m.bytes)} on disk` : `${gb(m.bytes)} download`}</span>
-          <div className="model-actions">
-            <ModelActions m={m} busy={busy} act={act} onSettings={onSettings} onDelete={onDelete} />
+        <div className="model-card-bottom">
+          <FitBlock m={m} budget={budget} speed={speed} />
+          <div className="model-card-foot">
+            <span className="card-size num" title={sizeTitle}>
+              <HardDrive size={14} weight="duotone" className="icon-svg" aria-hidden="true" />
+              {sizeLabel}
+            </span>
+            <div className="model-actions">
+              <ModelActions m={m} busy={busy} act={act} onSettings={onSettings} onWorkflow={onWorkflow} onDelete={onDelete} onRemoveEntry={onRemoveEntry} />
+            </div>
           </div>
         </div>
       </div>
@@ -388,14 +579,78 @@ function PickCard({ m, first, budget, busy, act, speed, onSettings, onDelete }: 
   );
 }
 
-function Tags({ m }: { m: LocalModel }) {
+function PreviewModal({ preview, onClose }: { preview: PreviewState; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const d = ref.current;
+    if (d && !d.open) d.showModal();
+  }, []);
+  const tryInGenerate = () => {
+    try {
+      sessionStorage.setItem("glint-try", JSON.stringify({ model: preview.model.id, prompt: preview.prompt }));
+    } catch {}
+    onClose();
+    location.hash = "generate";
+  };
+  return (
+    <dialog ref={ref} className="modal preview-modal" aria-labelledby="preview-title" onClose={onClose} onClick={(e) => e.target === ref.current && ref.current?.close()}>
+      <div className="preview-modal-head">
+        <div>
+          <h2 id="preview-title">{preview.model.name}</h2>
+          <span className="cap">{preview.source === "yours" ? "Generated on this computer" : preview.spec ?? "Sample output"}</span>
+        </div>
+        <button type="button" className="icon" aria-label="Close preview" onClick={() => ref.current?.close()}>
+          <Icon name="x" />
+        </button>
+      </div>
+      <img className="preview-modal-img" src={preview.src} alt={`${preview.model.name} sample`} />
+      {preview.prompt && <p className="preview-modal-prompt">{preview.prompt}</p>}
+      <div className="actions">
+        <button type="button" onClick={() => ref.current?.close()}>
+          Close
+        </button>
+        {preview.model.installed && (
+          <button type="button" className="primary" onClick={tryInGenerate}>
+            <Icon name="sparkles" size={16} />
+            Try in Generate
+          </button>
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+function Tags({ m, hfTokenSet }: { m: LocalModel; hfTokenSet: boolean }) {
   return (
     <>
-      {m.tier === "comfyui" && <span className="tag">ComfyUI template</span>}
-      <span className="tag">{m.precision}</span>
+      {m.tier === "comfyui" && (
+        <span className="meta-badge" title="ComfyUI template">
+          Template
+        </span>
+      )}
+      {m.imported_workflow ? (
+        <span className="meta-badge" title="Imported ComfyUI workflow">
+          <GitBranch size={11} className="icon-svg" aria-hidden="true" />
+          Custom
+        </span>
+      ) : (
+        m.user_added && <span className="meta-badge">HF</span>
+      )}
+      {!m.imported_workflow && <span className="meta-badge">{m.precision}</span>}
+      {m.requires_hf_token && !m.installed && !hfTokenSet && (
+        <span className="meta-badge" title="Add a Hugging Face token in Glint Studio → Settings → Downloads">
+          <Icon name="key" size={11} />
+          Token
+        </span>
+      )}
       {m.license && (
-        <span className="tag" title={m.license.name}>
-          {m.license.commercial_ok ? "Commercial use ok" : "Non-commercial"}
+        <span className="meta-badge" title={m.license.name}>
+          {m.license.commercial_ok ? (
+            <ShieldCheck size={11} className="icon-svg" aria-hidden="true" />
+          ) : (
+            <ShieldWarning size={11} className="icon-svg" aria-hidden="true" />
+          )}
+          {m.license.commercial_ok ? "Commercial" : "Non-comm"}
         </span>
       )}
     </>
@@ -403,80 +658,149 @@ function Tags({ m }: { m: LocalModel }) {
 }
 
 function Abilities({ m }: { m: LocalModel }) {
+  const a = m.abilities;
+  const mp = a.max_pixels && Math.round((a.max_pixels / 1e6) * 10) / 10;
   return (
-    <ul className="abilities" aria-label={`What ${m.name} can do`}>
-      {abilities(m).map((a) => (
-        <li key={a} className="tag">
-          {a}
+    <ul className="spec-list num" aria-label={`What ${m.name} supports`}>
+      {a.steps !== null && (
+        <li title={fast(m) ? "Fast generation (under 8 steps)" : "Default steps"}>
+          <Icon name="bolt" size={13} />
+          {a.steps} steps
         </li>
-      ))}
+      )}
+      <li title={a.custom_size ? "Supports custom dimensions" : "Fixed aspect sizes"}>
+        <Icon name="maximize" size={13} />
+        {a.custom_size ? (mp ? `${mp} MP` : "Any size") : "Preset size"}
+      </li>
+      {a.negative && (
+        <li title="Supports negative prompt">
+          <Icon name="sliders" size={13} />
+          Neg
+        </li>
+      )}
+      {a.seed && (
+        <li title="Repeatable with a seed">
+          <DiceFive size={13} weight="duotone" className="icon-svg" aria-hidden="true" />
+          Seed
+        </li>
+      )}
     </ul>
   );
 }
 
-/** Speed dots, then the memory gauge and whether it fits. */
+/** Compact speed + memory fit bar with tooltip explanations. */
 function FitBlock({ m, budget, speed }: { m: LocalModel; budget: number; speed: number | undefined }) {
+  const speedTitle = [m.speed_note, m.s_per_image && `${m.s_per_image.toFixed(1)} s per image (measured)`].filter(Boolean).join(" · ");
   return (
     <div className="fit">
-      {speed && (
-        <span className="speed">
-          <span className="cap">
-            Speed · <strong>{SPEED[speed - 1]}</strong>
+      {(speed || budget > 0) && (
+        <div className="fit-head">
+          {speed ? (
+            <span className="fit-speed" title={speedTitle || undefined}>
+              <Icon name="gauge" size={13} />
+              <strong>{SPEED[speed - 1]}</strong>
+              <span className="dots" role="img" aria-label={`Speed ${speed} of 5`}>
+                {[1, 2, 3, 4, 5].map((i) => (
+                  <i key={i} className={i <= speed ? "on" : undefined} />
+                ))}
+              </span>
+            </span>
+          ) : (
+            <span />
+          )}
+          <span title={m.reason}>
+            <FitLabel fit={m.fit}>
+              {budget > 0 && !m.imported_workflow && ` · ${m.min_vram_gb.toFixed(1)} / ${budget.toFixed(1)} GB`}
+            </FitLabel>
           </span>
-          <span className="dots" role="img" aria-label={`Speed ${speed} of 5`}>
-            {[1, 2, 3, 4, 5].map((i) => (
-              <i key={i} className={i <= speed ? "on" : undefined} />
-            ))}
-          </span>
-        </span>
+        </div>
       )}
-      {budget > 0 && <FitGauge fit={m.fit} need={m.min_vram_gb} budget={budget} />}
-      <FitLabel fit={m.fit}>{budget > 0 && ` · needs ${m.min_vram_gb.toFixed(1)} of ${budget.toFixed(1)} GB`}</FitLabel>
+      {budget > 0 && !m.imported_workflow && <FitGauge fit={m.fit} need={m.min_vram_gb} budget={budget} compact />}
     </div>
   );
 }
 
-function ModelActions({ m, busy, act, onSettings, onDelete }: Omit<RowProps, "budget" | "speed">) {
+function ModelActions({ m, busy, act, onSettings, onWorkflow, onDelete, onRemoveEntry }: Omit<RowProps, "budget" | "speed" | "hfTokenSet" | "onPreview">) {
   const dl = m.download;
+  const resume = dl?.status === "failed" || dl?.status === "cancelled";
+  const pct = dl?.total ? Math.round((dl.done / dl.total) * 100) : 0;
+  const workflowBtn = (
+    <button
+      type="button"
+      className="icon card-act card-act-wf workflow-trigger-btn"
+      onClick={onWorkflow}
+      aria-label={`View ${m.name} workflow`}
+      data-tip="Workflow"
+    >
+      <GitBranch size={16} weight="duotone" className="icon-svg" aria-hidden="true" />
+    </button>
+  );
   return m.installed ? (
     <>
-      <span className="status quiet">
-        <Icon name="check" size={14} />
-        Installed
-      </span>
-      <span className="divider" aria-hidden />
-      <button className="icon" onClick={onSettings} aria-label={`${m.name} settings`} title="Settings">
+      {workflowBtn}
+      <button
+        type="button"
+        className="icon card-act card-act-cfg"
+        onClick={onSettings}
+        aria-label={`${m.name} settings`}
+        data-tip="Settings"
+      >
         <Icon name="sliders" size={16} />
       </button>
-      <button className="icon delete" onClick={onDelete} disabled={busy} aria-label={`Delete ${m.name}`} title="Delete">
+      <button
+        type="button"
+        className="icon delete card-act card-act-del"
+        onClick={onDelete}
+        disabled={busy}
+        aria-label={`Delete ${m.name}`}
+        data-tip="Delete"
+      >
         <Icon name="trash" size={16} />
       </button>
     </>
   ) : dl?.status === "downloading" ? (
-    <span className="status quiet num">
-      {dl.total ? Math.round((dl.done / dl.total) * 100) : 0}%
-      <button className="icon" aria-label={`Cancel ${m.name} download`} title="Cancel" onClick={() => act(m.id, "DELETE")}>
-        <Icon name="x" />
+    <>
+      <span className="card-dl-pct num" aria-label={`Downloading ${pct}%`}>
+        {pct}%
+      </span>
+      {workflowBtn}
+      <button
+        type="button"
+        className="icon card-act card-act-cancel"
+        aria-label={`Cancel ${m.name} download`}
+        data-tip="Cancel"
+        onClick={() => act(m.id, "DELETE")}
+      >
+        <Icon name="x" size={16} />
       </button>
-    </span>
+    </>
   ) : (
-    <button className="small" onClick={() => act(m.id, "POST")} disabled={busy || m.fit === "wont_fit"}>
-      <Icon name="download" size={16} />
-      {dl?.status === "failed" || dl?.status === "cancelled" ? "Resume" : "Download"}
-    </button>
+    <>
+      {workflowBtn}
+      <button
+        type="button"
+        className="icon card-act card-act-dl"
+        onClick={() => act(m.id, "POST")}
+        disabled={busy || m.fit === "wont_fit"}
+        aria-label={`${resume ? "Resume" : "Download"} ${m.name}`}
+        data-tip={resume ? "Resume download" : "Download"}
+      >
+        <Icon name={resume ? "refresh" : "download"} size={16} />
+      </button>
+      {onRemoveEntry && (
+        <button
+          type="button"
+          className="icon delete card-act card-act-del"
+          onClick={onRemoveEntry}
+          disabled={busy}
+          aria-label={`Remove ${m.name}`}
+          data-tip="Remove"
+        >
+          <Icon name="trash" size={16} />
+        </button>
+      )}
+    </>
   );
-}
-
-/** Short, plain words for a row's abilities (recommend_one() in host/app/local_models.py). */
-function abilities(m: LocalModel): string[] {
-  const a = m.abilities;
-  const mp = a.max_pixels && Math.round((a.max_pixels / 1e6) * 10) / 10;
-  return [
-    a.steps !== null && (fast(m) ? `Few steps · ${a.steps}` : `${a.steps} steps`),
-    a.custom_size ? (mp ? `Any size up to ${mp} MP` : "Any size") : "Set sizes only",
-    a.negative && "Negative prompt",
-    a.seed && "Repeatable with a seed",
-  ].filter((x): x is string => !!x);
 }
 
 // Mirrors ModelSettings in host/app/catalog.py and _view() in host/app/model_settings.py.
@@ -725,6 +1049,155 @@ function ComfyFolders({ onFolders }: { onFolders: () => void }) {
           Link folder
         </button>
       </form>
+    </section>
+  );
+}
+
+type HfResult = {
+  repo: string;
+  name: string;
+  author: string;
+  downloads: number;
+  family: string | null;
+  family_label: string | null;
+  supported: boolean;
+  reason: string | null;
+  file_name: string | null;
+  bytes: number | null;
+  precision: string | null;
+  license: { name: string; url: string; commercial_ok: boolean };
+  gated: boolean;
+  model_id: string;
+  added: boolean;
+};
+
+/** Featured compatible checkpoints + live search over Hugging Face (SDXL, SD 1.5, Flux.1). */
+function HfSearch({ onAdded, onImport }: { onAdded: () => void; onImport: () => void }) {
+  const [query, setQuery] = useState("");
+  const [activeQuery, setActiveQuery] = useState("");
+  const [results, setResults] = useState<HfResult[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [adding, setAdding] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = (q: string) => {
+    setSearching(true);
+    setError(null);
+    setActiveQuery(q);
+    api<{ results: HfResult[] }>(`/api/v1/local-models/search?q=${encodeURIComponent(q)}`)
+      .then((r) => setResults(r.results), (err) => setError(err.message))
+      .finally(() => setSearching(false));
+  };
+
+  useEffect(() => {
+    load("");
+  }, []);
+
+  const search = (e: FormEvent) => {
+    e.preventDefault();
+    load(query.trim());
+  };
+
+  const reset = () => {
+    setQuery("");
+    load("");
+  };
+
+  const add = (r: HfResult) => {
+    setAdding(r.repo);
+    setError(null);
+    api<{ id: string }>("/api/v1/local-models/search", {
+      method: "POST",
+      body: JSON.stringify({ repo: r.repo, file_name: r.file_name }),
+    })
+      .then(
+        () => {
+          setResults((prev) => prev?.map((item) => (item.repo === r.repo ? { ...item, added: true } : item)) ?? null);
+          onAdded();
+        },
+        (err) => setError(err.message),
+      )
+      .finally(() => setAdding(null));
+  };
+
+  return (
+    <section className="card list-card" aria-labelledby="hf-search-title">
+      <div className="card-head">
+        <div>
+          <h2 id="hf-search-title">More from Hugging Face</h2>
+          <span className="cap">
+            {activeQuery
+              ? `Search results for “${activeQuery}”`
+              : "Compatible SDXL, SD 1.5, and Flux community checkpoints ready to add"}
+          </span>
+        </div>
+      </div>
+      <div style={{ padding: "0 18px 16px" }}>
+        <form className="link-folder" onSubmit={search}>
+          <label className="sr-only" htmlFor="hf-search-input">
+            Search Hugging Face models
+          </label>
+          <input
+            id="hf-search-input"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search Hugging Face (e.g. juggernaut xl, animagine, flux)"
+          />
+          <button type="submit" className="small" disabled={searching || !query.trim()}>
+            {searching ? "Searching…" : "Search"}
+          </button>
+          {activeQuery && (
+            <button type="button" className="ghost small" onClick={reset} disabled={searching}>
+              Clear
+            </button>
+          )}
+        </form>
+        {error && <Alert>{error}</Alert>}
+      </div>
+      {results === null && searching && <p className="model-row muted">Loading compatible Hugging Face models…</p>}
+      {results && results.length === 0 && !searching && (
+        <p className="model-row muted">{activeQuery ? "No matching safetensors models found." : "Connect to the internet to browse compatible Hugging Face models."}</p>
+      )}
+      {results && results.length > 0 && (
+        <div className="hf-grid">
+          {results.map((r) => (
+            <article key={r.repo} className={r.supported ? "hf-card" : "hf-card off"}>
+              <div className="hf-card-head">
+                <strong>{r.name}</strong>
+                <div className="meta-badges">
+                  <span className="meta-badge">{r.family_label ?? "Unknown family"}</span>
+                  {r.precision && <span className="meta-badge">{r.precision}</span>}
+                </div>
+              </div>
+              <span className="muted small num">
+                {r.author} · {r.downloads.toLocaleString()} downloads
+                {r.bytes ? ` · ${gb(r.bytes)}` : ""}
+              </span>
+              {r.reason && <span className="muted small">{r.reason}</span>}
+              <div className="hf-card-foot">
+                <span className="meta-badge" title={r.license.name}>
+                  {r.license.commercial_ok ? "Commercial ok" : r.license.name === "unknown" ? "License unknown" : "Non-commercial"}
+                </span>
+                {r.added ? (
+                  <span className="status quiet">
+                    <Icon name="check" size={14} />
+                    Added
+                  </span>
+                ) : r.supported ? (
+                  <button className="small" onClick={() => add(r)} disabled={adding !== null}>
+                    <Icon name="download" size={16} />
+                    {adding === r.repo ? "Adding…" : "Add"}
+                  </button>
+                ) : (
+                  <button type="button" className="hf-import-btn" onClick={onImport}>
+                    Import a ComfyUI workflow
+                  </button>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

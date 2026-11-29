@@ -21,9 +21,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
+from app import net
 from app.auth import require_main_key
 from app.catalog import CatalogModel
 from app.errors import ApiError
+from app.hf_search import search as hf_search_models
 from app.keys import Key, KeyFields
 from app.local_models import (
     Downloads,
@@ -35,6 +37,7 @@ from app.local_models import (
     recommend,
     unlockable,
     variant_installed,
+    workflow_model_row,
 )
 from app.model_folders import candidates, count_models, model_roots, normalize, read_settings, save_settings, update_settings
 from app.stats import KEEP_DAYS, Stats, day_bounds
@@ -177,13 +180,89 @@ async def local_models(request: Request) -> dict:
         hw, models, lambda v: variant_installed(roots, v), lambda model_id: measured_speed(request.app.state.settings, model_id)
     )
     models = list(request.app.state.models.values())
-    rows = await asyncio.to_thread(rank, [m for m in models if m.id not in templates])
+    workflow_ids = request.app.state.user_workflows.ids
+    rows = await asyncio.to_thread(rank, [m for m in models if m.id not in templates and m.id not in workflow_ids])
     extra = await asyncio.to_thread(rank, [m for m in models if m.id in templates])
     for row in extra:  # ComfyUI's templates: their own section, not tested here
         row["tier"], row["speed_note"] = "comfyui", None
-    for row in rows + extra:
+    imported = [
+        workflow_model_row(m, await asyncio.to_thread(measured_speed, request.app.state.settings, m.id))
+        for m in models
+        if m.id in workflow_ids
+    ]
+    user_ids = request.app.state.user_models.ids
+    latest = await asyncio.to_thread(request.app.state.history.latest_by_model)
+    all_rows = rows + extra + imported
+    for row in all_rows:
         row["download"] = downloads.view(row["id"])
-    return {"hardware": hw, "models": rows + extra, "memory": memory_split(hw), "unlock": unlockable(hw, rows)}
+        row["user_added"] = row["id"] in user_ids or row["id"] in workflow_ids
+        row["imported_workflow"] = row["id"] in workflow_ids
+        row["latest_history_id"] = latest.get(row["id"])
+    return {
+        "hardware": hw,
+        "models": all_rows,
+        "memory": memory_split(hw),
+        "unlock": unlockable(hw, rows),
+        "hf_token_set": bool(request.app.state.settings.hf_token.strip()),
+    }
+
+
+class HfAddRequest(BaseModel):
+    repo: str
+    file_name: str | None = None
+
+
+@router.get("/api/v1/local-models/search", dependencies=[Depends(require_main_key), Depends(local_only)])
+async def search_hf_models(request: Request, q: str = Query(default="", max_length=120)) -> dict:
+    """Search Hugging Face for single-checkpoint models from supported workflow families."""
+    dl_settings = await asyncio.to_thread(net.read, _engine_file(request))
+    own = net.client(dl_settings)
+    client = own or request.app.state.http_client
+    cache = getattr(request.app.state, "hf_featured_cache", None)
+    if cache is None:
+        cache = request.app.state.hf_featured_cache = {}
+    try:
+        results = await hf_search_models(
+            q,
+            client,
+            dl_settings,
+            request.app.state.settings.hf_token,
+            request.app.state.user_models.ids,
+            set(request.app.state.models),
+            cache,
+        )
+    finally:
+        if own:
+            await own.aclose()
+    return {"results": results}
+
+
+@router.post("/api/v1/local-models/search", status_code=201, dependencies=[Depends(require_main_key), Depends(local_only)])
+async def add_hf_model(body: HfAddRequest, request: Request) -> dict:
+    """Save a supported Hugging Face model as a user catalog entry (verified with HF tree size & sha256)."""
+    dl_settings = await asyncio.to_thread(net.read, _engine_file(request))
+    own = net.client(dl_settings)
+    client = own or request.app.state.http_client
+    try:
+        model = await request.app.state.user_models.add(
+            body.repo.strip(),
+            body.file_name.strip() if body.file_name else None,
+            client,
+            dl_settings,
+            request.app.state.settings.hf_token,
+        )
+    finally:
+        if own:
+            await own.aclose()
+    return {"id": model.id, "name": model.name}
+
+
+@router.delete("/api/v1/local-models/search/{model_id}", dependencies=[Depends(require_main_key), Depends(local_only)])
+async def remove_hf_model(model_id: str, request: Request) -> dict:
+    """Remove a user-added Hugging Face model from the catalog (leaves downloaded weights to DELETE /local-models/{id})."""
+    if not request.app.state.user_models.remove(model_id):
+        raise ApiError("not_found", f"No added Hugging Face model '{model_id}'.")
+    return {"removed": model_id}
 
 
 @router.post("/api/v1/local-models/{model_id}/download", status_code=202, dependencies=[Depends(require_main_key)])
@@ -282,7 +361,19 @@ async def system(request: Request) -> dict:
 
 @router.delete("/api/v1/local-models/{model_id}", dependencies=[Depends(require_main_key)])
 async def delete_model(model_id: str, request: Request) -> dict:
-    """Deletes a downloaded model from the app's models folder. Files another installed model uses stay."""
+    """Deletes a downloaded model from the app's models folder, or removes an imported workflow."""
+    if model_id in request.app.state.user_workflows.ids:
+        engine = request.app.state.engine
+        if engine.busy():
+            raise ApiError("bad_params", "Images are being made. Delete the workflow when they finish.")
+        if engine.model == model_id:
+            try:
+                await engine.unload()
+            except ApiError:
+                engine.reset()
+        request.app.state.user_workflows.remove(model_id)
+        return {"deleted": 1, "freed_bytes": 0, "removed": model_id}
+
     model = _local_model(request, model_id)
     if request.app.state.downloads.busy:
         raise ApiError("bad_params", "A model is downloading. Wait for it or cancel it, then delete.")

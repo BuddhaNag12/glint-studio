@@ -1,0 +1,88 @@
+{
+  "id": "qwen-image",
+  "name": "Qwen-Image",
+  "family": "qwen-image",
+  "description": "High-detail photos, art, and complex English or Chinese text rendering for 24 GB+ GPUs.",
+  "categories": ["photo", "art", "text"],
+  "provider": "comfyui",
+  "license": {
+    "name": "Apache-2.0",
+    "url": "https://huggingface.co/Qwen/Qwen-Image",
+    "commercial_ok": true
+  },
+  "quality_rank": 90,
+  "workflow": "qwen-image",
+  "requires_hf_token": false,
+  "variants": [
+    {
+      "precision": "fp8",
+      "min_vram_gb": 24,
+      "files": [
+        {
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/diffusion_models/qwen_image_fp8_e4m3fn.safetensors",
+          "sha256": "98763a127701eb6fb59096f7742cb3aa7d64ed510b9f4e882d8351f8176e3ce3",
+          "bytes": 20430635136,
+          "dest": "diffusion_models/qwen_image_fp8_e4m3fn.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+          "sha256": "cb5636d852a0ea6a9075ab1bef496c0db7aef13c02350571e388aea959c5c0b4",
+          "bytes": 9384670680,
+          "dest": "text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors",
+          "sha256": "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f",
+          "bytes": 253806246,
+          "dest": "vae/qwen_image_vae.safetensors"
+        }
+      ]
+    },
+    {
+      "precision": "gguf-q4",
+      "min_vram_gb": 18,
+      "files": [
+        {
+          "url": "https://huggingface.co/city96/Qwen-Image-gguf/resolve/main/qwen-image-Q4_K_M.gguf",
+          "sha256": "c6f49103603b9a4927502549fb615c910386cfc675b1466325930ba10d2a11f4",
+          "bytes": 13065746976,
+          "dest": "diffusion_models/qwen-image-Q4_K_M.gguf"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+          "sha256": "cb5636d852a0ea6a9075ab1bef496c0db7aef13c02350571e388aea959c5c0b4",
+          "bytes": 9384670680,
+          "dest": "text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors",
+          "sha256": "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f",
+          "bytes": 253806246,
+          "dest": "vae/qwen_image_vae.safetensors"
+        }
+      ]
+    }
+  ],
+  "defaults": { "shape": "square", "steps": 30, "cfg": 4.0 },
+  "quality": {
+    "fast": { "steps": 20 },
+    "standard": { "steps": 30 },
+    "best": { "steps": 50 }
+  },
+  "limits": {
+    "sizes": {
+      "square": [1328, 1328],
+      "portrait": [1136, 1472],
+      "landscape": [1472, 1136],
+      "phone": [752, 1632]
+    },
+    "custom_size": true,
+    "multiple_of": 16,
+    "max_pixels": 2500000,
+    "steps": [1, 60],
+    "cfg": [1.0, 10.0],
+    "n_max": 1,
+    "supports_negative": true,
+    "supports_seed": true
+  }
+}

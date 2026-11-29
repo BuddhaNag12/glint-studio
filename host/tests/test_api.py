@@ -441,8 +441,9 @@ def test_models_and_styles_endpoints(tmp_path: Path) -> None:
         auth = {"Authorization": "Bearer test-secret-key"}
         models = client.get("/api/v1/models", headers=auth).json()["models"]
         by_id = {m["id"]: m for m in models}
-        assert set(by_id) == {"z-image-turbo", "dreamshaper-8-lcm", "flux-schnell"}
+        assert set(by_id) == {"z-image-turbo", "dreamshaper-8-lcm", "flux-schnell", "flux-dev", "qwen-image"}
         assert by_id["z-image-turbo"]["limits"]["sizes"]["phone"] == [624, 1344]
+        assert by_id["z-image-turbo"]["available"] is False
         styles = {s["id"]: s for s in client.get("/api/v1/styles", headers=auth).json()["styles"]}
         assert styles["lockscreen-wallpaper"]["overrides"]["shape"] == "phone"
 
@@ -563,8 +564,17 @@ async def test_comfyui_provider_loads_the_installed_variants_files(tmp_path: Pat
     assert names["VAELoader"]["vae_name"] == "ae.safetensors"
 
 
-@pytest.mark.parametrize(("vram", "unet"), [(16.0, "z_image_turbo_bf16.safetensors"), (8.0, "z_image_turbo_int8_convrot.safetensors")])
-async def test_comfyui_provider_runs_the_downloaded_variant_that_fits(tmp_path: Path, vram: float, unet: str) -> None:
+@pytest.mark.parametrize(
+    ("vram", "unet_cls", "unet", "clip_cls", "clip"),
+    [
+        (16.0, "UNETLoader", "z_image_turbo_bf16.safetensors", "CLIPLoader", "qwen_3_4b.safetensors"),
+        (8.0, "UNETLoader", "z_image_turbo_int8_convrot.safetensors", "CLIPLoader", "qwen_3_4b_fp8_mixed.safetensors"),
+        (6.0, "UnetLoaderGGUF", "z_image_turbo-Q4_K_M.gguf", "CLIPLoaderGGUF", "Qwen3-4B-Q4_K_M.gguf"),
+    ],
+)
+async def test_comfyui_provider_runs_the_downloaded_variant_that_fits(
+    tmp_path: Path, vram: float, unet_cls: str, unet: str, clip_cls: str, clip: str
+) -> None:
     from app.catalog import load_catalog, resolve_params
     from app.providers.base import ProviderRequest
     from app.providers.comfyui import ComfyUIProvider
@@ -572,7 +582,7 @@ async def test_comfyui_provider_runs_the_downloaded_variant_that_fits(tmp_path: 
 
     catalog = Path(__file__).resolve().parents[2] / "catalog"
     model = _tiny_files(load_catalog(catalog)["z-image-turbo"])
-    for f in {f.dest: f for v in model.variants for f in v.files}.values():  # both variants downloaded
+    for f in {f.dest: f for v in model.variants for f in v.files}.values():  # all variants downloaded
         (tmp_path / f.dest).parent.mkdir(parents=True, exist_ok=True)
         with (tmp_path / f.dest).open("wb") as out:
             out.truncate(f.bytes)
@@ -581,7 +591,8 @@ async def test_comfyui_provider_runs_the_downloaded_variant_that_fits(tmp_path: 
     provider = ComfyUIProvider(fake, catalog / "workflows", 5.0, roots=lambda: [tmp_path], hardware=lambda: hw)  # type: ignore[arg-type]
     await provider.generate(ProviderRequest(model, compose(model, "x"), resolve_params(model)))
     names = {n["class_type"]: n["inputs"] for n in (fake.last_workflow or {}).values()}
-    assert names["UNETLoader"]["unet_name"] == unet
+    assert names[unet_cls]["unet_name"] == unet
+    assert names[clip_cls]["clip_name"] == clip
 
 
 class _FakeWebSocket:

@@ -361,30 +361,30 @@ The catalog started with one model, Z-Image Turbo, so Discover recommended the s
   - **Online catalog:** `.github/workflows/catalog.yml` publishes `catalog/` as the `catalog` release asset. The host checks it at start, caches it, and adds only models the app doesn't ship (`catalog_refresh.py`); an entry written for a newer app is skipped and counted as "needs an app update". Off in Settings → Downloads.
   - **ComfyUI's templates as models** (`comfy_templates.py`): the installed engine's text-to-image templates become runnable models, file sizes looked up once and cached; API and edit templates are left out.
   - **Discover:** each model shows what it's good for (photo, art, text) and what it takes (steps, sizes, negative prompt, seed), with a "Good for" filter. Tested picks are kept apart from ComfyUI's templates. Model in memory moved to Settings → Engine, and linking ComfyUI folders to Installed.
-- Still to do: a model for 24 GB or more, more variants, the HF token, search, and the milestone below.
+- Done (2026-11-28):
+  - **24 GB+ and 16 GB models:** `qwen-image` (Qwen-Image fp8, Apache-2.0, 24 GB+ tier) and `flux-dev` (Flux.1 Dev fp8, non-commercial license, 16 GB+ tier) added to `catalog/models/` with workflows and HF-verified hashes (`hf_fill.py`). Not run on real hardware yet.
+  - **HF token:** stored in the OS keychain (`secrets.rs`, `glint-hf-token`), managed in Settings → Downloads inside the app, passed as `HF_TOKEN` to the host, sent only to Hugging Face URLs in `Downloads`, and surfaced as `hf_token_set` / "Needs HF token" without leaking the token.
+  - **Catalog refresh sha256 check:** `.github/workflows/catalog.yml` publishes `catalog.json.sha256` alongside `catalog.json`, and `catalog_refresh.py` verifies the sha256 digest before parsing or replacing the cache.
+  - **Find models in the app (`hf_search.py`, `Models.tsx`):** Models → Discover searches Hugging Face across supported single-checkpoint workflow families (`sdxl`, `sd15`, `sd15-lcm`, `flux-schnell`, `flux-dev`), shows size and license, saves picked models into `<app data>/user-models/` with exact HF tree sizes/hashes, and points unknown families to Workflow Import.
+- Still to do: run `flux-schnell`, `flux-dev`, and `qwen-image` on real hardware, add GGUF / `nvfp4` variants (with `ComfyUI-GGUF` pinned in `runtime.rs` for GGUF), and complete the milestone below.
 - **More catalog models:** two or three families from the starting tiers above:
   - a small one for CPU-only and under-6 GB machines (SDXL-Turbo or SD1.5-LCM): done, DreamShaper 8 LCM
   - Flux schnell fp8 for 12–16 GB: in the catalog, still to run on real hardware
-  - Qwen-Image fp8 or Flux dev for 24 GB or more: still to do
+  - Qwen-Image fp8 or Flux dev for 24 GB or more: in the catalog, still to run on real hardware
 
   Each family needs its own workflow template and mapping in `catalog/workflows/`, plus a catalog entry with sizes and hashes filled in by `host/tools/hf_fill.py`. Each one makes a real image on at least one machine before it ships, and Bench checks its speed label.
 - **More variants:** fp8 or GGUF where they're smaller than int8. GGUF needs the ComfyUI-GGUF custom node pinned in the engine install. nvfp4 (about 4.5 GB) is offered only on GPUs that run it, which are likely RTX 50 cards only.
-- **HF token** (in the keychain) for gated models such as Flux dev, set in Settings → Downloads.
-- **Catalog refresh** (done, see above; the sha256 check is still to do): the app checks the repo's latest release for a newer catalog, so new models show up without a new app version. It is one small request, checked by sha256, and can be turned off (see "Lightweight by design"). An entry that needs a workflow or custom node the installed engine doesn't have shows "Needs an app update".
-- **Find models in the app:** a search on Models → Discover over Hugging Face, limited to families the app already has a workflow for (for example, SDXL or Flux fine-tunes).
-  - Results show size and license from the HF API.
-  - A picked result becomes a user catalog entry in app data, with hashes from the HF tree API (the lookup `hf_fill.py` already does).
-  - A model from an unknown family points to workflow import (Phase 4).
+- **HF token** (done, see above): in the keychain, set in Settings → Downloads.
+- **Catalog refresh** (done, see above): checks `catalog.json.sha256` before applying.
+- **Find models in the app** (done, see above): Hugging Face search on Models → Discover (`hf_search.py`).
 - Milestone: Discover's "Best for this computer" names a different model on an 8 GB GPU, a 24 GB GPU and a 16 GB Mac, and each one makes an image. A model added to a release shows up in an installed app without updating the app. An SDXL fine-tune found by search downloads and generates.
 
 **Phase 5c – Chat, motion and the menu-bar menu (about 1–2 weeks)**
-- Partly done:
-  - **Chats:** Generate already keeps finished turns grouped into chats, with New chat, Delete chat and an Images tab, but in the browser's IndexedDB, so the phone page doesn't share them. Still to do: storing them in the host, rename and search.
-  - **Motion** (2026-11-18, CSS only, off under Reduce Motion): pages, alerts and opened sections rise in; modals and the image viewer scale in; controls ease between states. While an image is made, the engine's preview sharpens as the steps go by under a shimmer, and the finished image develops in. Still to do: the style-coloured gradient below.
-- **Chat history:** a left sidebar on Generate, like a chat app. Each chat keeps its prompts, settings and images; New chat, rename, delete, and search. Stored by the host (SQLite next to the stats), so the phone page sees the same history. Collapses to a drawer on narrow screens.
-- **Model picker in the chat:** a model menu in the composer (local and cloud, with fit and "in memory" marks). Picking a local model that isn't loaded says it will load first; the chat remembers its model.
-- **Generation animation:** while an image is being made, its frame shows a slow aurora gradient in the chosen style's colours with a soft sheen passing over it, the step progress in plain words, and the live preview fading in when ComfyUI sends one. The finished image fades in over the gradient. Reduced motion shows the gradient still, with no sheen.
-- **Page transitions:** a short fade-and-rise (about 200 ms) between dashboard pages and tabs, and for cards appearing; off with reduced motion.
+- Done (2026-11-30):
+  - **Chat history (`host/app/chats.py`, `Generate.tsx`):** chats and turns are stored in host SQLite (`chats.db` next to `stats.db`) with one-time migration from browser IndexedDB, shared with `/m`, and support New chat, rename, delete, and search.
+  - **Model picker in the chat (`Generate.tsx`):** model selector in the composer showing fit (`great fit`, `slow`, `won't fit`), `in memory`, and `cloud` marks, remembering the chat's model and noting when a local model will load on the next image.
+  - **Generation animation & motion (`Generate.tsx`, `dashboard.css`):** `.shot.forming` renders a drifting aurora gradient in the chosen style's colors (with reduced motion keeping the static gradient without sheen), on top of the existing 240 ms page transitions (`rise`).
+- Still to do: **Workflow view** (read-only 2D graph lighting up from ComfyUI `executing` events), and checking the menu-bar menu on Windows and Linux.
 - **Workflow view:** a read-only 2D graph of the ComfyUI workflow behind a model (nodes as boxes, links as curves, laid out left to right), with the nodes the host fills in (prompt, size, seed, steps) highlighted and labelled. During a job the running node lights up from ComfyUI's `executing` events. Opened from a model on the Models page.
 - **Menu-bar menu** (done 2026-11-17, `tray.rs`, laid out like oMLX's; still to check on Windows and Linux): every item goes straight to a place, in groups:
   - Server: running (port 7788), in green text (orange when ComfyUI stopped, red when Settings must repair it; macOS only, other systems show plain text). Clicking opens Connect, where the address has copy buttons.

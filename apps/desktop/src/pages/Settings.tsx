@@ -109,7 +109,7 @@ export default function Settings({ onSetup }: { onSetup: () => void }) {
       </>
     ),
     engine: () => <Engine system={system} />,
-    downloads: () => <Downloads />,
+    downloads: () => <Downloads onHost={hostChanged} />,
     providers: () => host && <ProviderKeys host={host} onHost={hostChanged} />,
     appearance: () => <Appearance />,
     security: () => (

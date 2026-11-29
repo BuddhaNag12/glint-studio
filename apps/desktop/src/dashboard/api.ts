@@ -80,6 +80,7 @@ export type JobEvent = {
   model: string;
   queue_position: number;
   progress: number;
+  current_node?: string | null;
   created: number;
   elapsed_ms: number | null;
   error: { code: string; message: string } | null;
@@ -130,6 +131,7 @@ export type Model = {
   id: string;
   name: string;
   cloud: boolean;
+  available?: boolean;
   defaults: { shape: string; steps: number | null; cfg: number | null };
   quality: Partial<Record<Quality, { steps: number | null; cfg: number | null }>>;
   limits: {
