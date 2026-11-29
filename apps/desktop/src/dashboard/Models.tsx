@@ -1,4 +1,4 @@
-import { GitBranch } from "@phosphor-icons/react";
+import { DiceFive, GitBranch, HardDrive, ShieldCheck, ShieldWarning } from "@phosphor-icons/react";
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import { api, gb, Hardware, JobEvent, onJobEvents } from "./api";
 import { imageOf } from "./History";
@@ -499,19 +499,21 @@ function ModelPreview({ m, first, onPreview }: { m: LocalModel; first: boolean; 
           </span>
         </button>
       ) : (
-        <div className="model-preview-fallback">
-          <div className="model-preview-fallback-top">
-            <span />
-            <Icon name={iconName} size={22} />
+        <div className={`model-preview-fallback ${m.categories[0] ?? (m.imported_workflow ? "text" : "default")}`}>
+          <div className="model-preview-emblem" aria-hidden="true">
+            {m.imported_workflow ? <GitBranch size={24} weight="duotone" /> : <Icon name={iconName} size={24} />}
           </div>
           <div className="model-preview-fallback-meta">
-            <strong>{m.abilities.steps ? `${m.abilities.steps} steps` : m.precision}</strong>
-            <span className="cap">Preview appears after your first image</span>
+            <div className="model-preview-fallback-chips">
+              <span className="model-preview-chip">{m.imported_workflow ? "Custom workflow" : m.precision}</span>
+              {m.abilities.steps !== null && <span className="model-preview-chip">{m.abilities.steps} steps</span>}
+            </div>
+            <span className="cap">Preview generates on first image</span>
           </div>
         </div>
       )}
       <span className={first ? "model-preview-badge best" : "model-preview-badge"}>
-        {first && <Icon name="star" size={13} />}
+        {first && <Icon name="star" size={12} />}
         {badgeText}
       </span>
       {yours && sample && (
@@ -528,10 +530,12 @@ function ModelPreview({ m, first, onPreview }: { m: LocalModel; first: boolean; 
   );
 }
 
-/** A lively model card: visual output preview, capabilities, fit gauge, and actions. */
+/** A lively, compact model card: visual preview, icon-first specs, fit gauge, and single-row footer. */
 function ModelCard({ m, first, budget, busy, hfTokenSet, act, speed, onSettings, onWorkflow, onDelete, onRemoveEntry, onPreview }: RowProps & { first: boolean }) {
   const dl = m.download;
   const off = m.fit === "wont_fit" && !m.installed;
+  const sizeLabel = m.imported_workflow ? "ComfyUI files" : gb(m.bytes);
+  const sizeTitle = m.installed ? (m.imported_workflow ? "Uses ComfyUI files" : `${gb(m.bytes)} on disk`) : `${gb(m.bytes)} download`;
   return (
     <article className={`card model-card${first ? " first" : ""}${off ? " off" : ""}`} aria-labelledby={`model-${m.id}`}>
       <ModelPreview m={m} first={first} onPreview={onPreview} />
@@ -542,19 +546,18 @@ function ModelCard({ m, first, budget, busy, hfTokenSet, act, speed, onSettings,
             <Tags m={m} hfTokenSet={hfTokenSet} />
           </div>
         </div>
-        {m.description && <span className="small muted">{m.description}</span>}
-        <Abilities m={m} />
-        {m.fit !== "great" && <span className="muted small">{m.reason}</span>}
-        {(m.speed_note || m.s_per_image) && (
-          <span className="muted small num">
-            {[m.speed_note, m.s_per_image && `${m.s_per_image.toFixed(1)} s per image, measured`].filter(Boolean).join(" · ")}
-          </span>
+        {m.description && (
+          <p className="model-desc" title={m.description}>
+            {m.description}
+          </p>
         )}
+        <Abilities m={m} />
         {dl?.status === "failed" && dl.error && <span className="error small">{dl.error}</span>}
         <FitBlock m={m} budget={budget} speed={speed} />
         <div className="model-card-foot">
-          <span className="muted small num">
-            {m.installed ? (m.imported_workflow ? "Uses ComfyUI files" : `${gb(m.bytes)} on disk`) : `${gb(m.bytes)} download`}
+          <span className="card-size num" title={sizeTitle}>
+            <HardDrive size={14} weight="duotone" className="icon-svg" aria-hidden="true" />
+            {sizeLabel}
           </span>
           <div className="model-actions">
             <ModelActions m={m} busy={busy} act={act} onSettings={onSettings} onWorkflow={onWorkflow} onDelete={onDelete} onRemoveEntry={onRemoveEntry} />
@@ -609,21 +612,34 @@ function PreviewModal({ preview, onClose }: { preview: PreviewState; onClose: ()
 function Tags({ m, hfTokenSet }: { m: LocalModel; hfTokenSet: boolean }) {
   return (
     <>
-      {m.tier === "comfyui" && <span className="meta-badge">ComfyUI template</span>}
+      {m.tier === "comfyui" && (
+        <span className="meta-badge" title="ComfyUI template">
+          Template
+        </span>
+      )}
       {m.imported_workflow ? (
-        <span className="meta-badge">Imported workflow</span>
+        <span className="meta-badge" title="Imported ComfyUI workflow">
+          <GitBranch size={11} className="icon-svg" aria-hidden="true" />
+          Custom
+        </span>
       ) : (
-        m.user_added && <span className="meta-badge">Hugging Face</span>
+        m.user_added && <span className="meta-badge">HF</span>
       )}
       {!m.imported_workflow && <span className="meta-badge">{m.precision}</span>}
       {m.requires_hf_token && !m.installed && !hfTokenSet && (
         <span className="meta-badge" title="Add a Hugging Face token in Glint Studio → Settings → Downloads">
-          Needs HF token
+          <Icon name="key" size={11} />
+          Token
         </span>
       )}
       {m.license && (
         <span className="meta-badge" title={m.license.name}>
-          {m.license.commercial_ok ? "Commercial ok" : "Non-commercial"}
+          {m.license.commercial_ok ? (
+            <ShieldCheck size={11} className="icon-svg" aria-hidden="true" />
+          ) : (
+            <ShieldWarning size={11} className="icon-svg" aria-hidden="true" />
+          )}
+          {m.license.commercial_ok ? "Commercial" : "Non-comm"}
         </span>
       )}
     </>
@@ -631,33 +647,64 @@ function Tags({ m, hfTokenSet }: { m: LocalModel; hfTokenSet: boolean }) {
 }
 
 function Abilities({ m }: { m: LocalModel }) {
+  const a = m.abilities;
+  const mp = a.max_pixels && Math.round((a.max_pixels / 1e6) * 10) / 10;
   return (
-    <ul className="spec-list num" aria-label={`What ${m.name} can do`}>
-      {abilities(m).map((a) => (
-        <li key={a}>{a}</li>
-      ))}
+    <ul className="spec-list num" aria-label={`What ${m.name} supports`}>
+      {a.steps !== null && (
+        <li title={fast(m) ? "Fast generation (under 8 steps)" : "Default steps"}>
+          <Icon name="bolt" size={13} />
+          {a.steps} steps
+        </li>
+      )}
+      <li title={a.custom_size ? "Supports custom dimensions" : "Fixed aspect sizes"}>
+        <Icon name="maximize" size={13} />
+        {a.custom_size ? (mp ? `${mp} MP` : "Any size") : "Preset size"}
+      </li>
+      {a.negative && (
+        <li title="Supports negative prompt">
+          <Icon name="sliders" size={13} />
+          Neg
+        </li>
+      )}
+      {a.seed && (
+        <li title="Repeatable with a seed">
+          <DiceFive size={13} weight="duotone" className="icon-svg" aria-hidden="true" />
+          Seed
+        </li>
+      )}
     </ul>
   );
 }
 
-/** Speed dots, then the memory gauge and whether it fits. */
+/** Compact speed + memory fit bar with tooltip explanations. */
 function FitBlock({ m, budget, speed }: { m: LocalModel; budget: number; speed: number | undefined }) {
+  const speedTitle = [m.speed_note, m.s_per_image && `${m.s_per_image.toFixed(1)} s per image (measured)`].filter(Boolean).join(" · ");
   return (
     <div className="fit">
-      {speed && (
-        <span className="speed">
-          <span className="cap">
-            Speed · <strong>{SPEED[speed - 1]}</strong>
+      {(speed || budget > 0) && (
+        <div className="fit-head">
+          {speed ? (
+            <span className="fit-speed" title={speedTitle || undefined}>
+              <Icon name="gauge" size={13} />
+              <strong>{SPEED[speed - 1]}</strong>
+              <span className="dots" role="img" aria-label={`Speed ${speed} of 5`}>
+                {[1, 2, 3, 4, 5].map((i) => (
+                  <i key={i} className={i <= speed ? "on" : undefined} />
+                ))}
+              </span>
+            </span>
+          ) : (
+            <span />
+          )}
+          <span title={m.reason}>
+            <FitLabel fit={m.fit}>
+              {budget > 0 && !m.imported_workflow && ` · ${m.min_vram_gb.toFixed(1)}/${budget.toFixed(1)} GB`}
+            </FitLabel>
           </span>
-          <span className="dots" role="img" aria-label={`Speed ${speed} of 5`}>
-            {[1, 2, 3, 4, 5].map((i) => (
-              <i key={i} className={i <= speed ? "on" : undefined} />
-            ))}
-          </span>
-        </span>
+        </div>
       )}
-      {budget > 0 && !m.imported_workflow && <FitGauge fit={m.fit} need={m.min_vram_gb} budget={budget} />}
-      <FitLabel fit={m.fit}>{budget > 0 && !m.imported_workflow && ` · needs ${m.min_vram_gb.toFixed(1)} of ${budget.toFixed(1)} GB`}</FitLabel>
+      {budget > 0 && !m.imported_workflow && <FitGauge fit={m.fit} need={m.min_vram_gb} budget={budget} compact />}
     </div>
   );
 }
@@ -667,22 +714,16 @@ function ModelActions({ m, busy, act, onSettings, onWorkflow, onDelete, onRemove
   const workflowBtn = (
     <button
       type="button"
-      className="ghost small workflow-trigger-btn"
+      className="icon workflow-trigger-btn"
       onClick={onWorkflow}
-      aria-label={`${m.name} workflow`}
-      title="Inspect workflow graph"
+      aria-label={`Inspect ${m.name} workflow`}
+      title="View workflow graph"
     >
-      <GitBranch size={15} weight="duotone" className="icon-svg" aria-hidden="true" />
-      Workflow
+      <GitBranch size={16} weight="duotone" className="icon-svg" aria-hidden="true" />
     </button>
   );
   return m.installed ? (
     <>
-      <span className="status quiet">
-        <Icon name="check" size={14} />
-        Installed
-      </span>
-      <span className="divider" aria-hidden />
       {workflowBtn}
       <button className="icon" onClick={onSettings} aria-label={`${m.name} settings`} title="Settings">
         <Icon name="sliders" size={16} />
@@ -705,7 +746,7 @@ function ModelActions({ m, busy, act, onSettings, onWorkflow, onDelete, onRemove
     <>
       {workflowBtn}
       <button className="small" onClick={() => act(m.id, "POST")} disabled={busy || m.fit === "wont_fit"}>
-        <Icon name="download" size={16} />
+        <Icon name="download" size={15} />
         {dl?.status === "failed" || dl?.status === "cancelled" ? "Resume" : "Download"}
       </button>
       {onRemoveEntry && (
@@ -715,18 +756,6 @@ function ModelActions({ m, busy, act, onSettings, onWorkflow, onDelete, onRemove
       )}
     </>
   );
-}
-
-/** Short, plain words for a row's abilities (recommend_one() in host/app/local_models.py). */
-function abilities(m: LocalModel): string[] {
-  const a = m.abilities;
-  const mp = a.max_pixels && Math.round((a.max_pixels / 1e6) * 10) / 10;
-  return [
-    a.steps !== null && (fast(m) ? `${a.steps} steps (fast)` : `${a.steps} steps`),
-    a.custom_size ? (mp ? `Up to ${mp} MP` : "Any size") : "Set sizes",
-    a.negative && "Negative prompt",
-    a.seed && "Seed",
-  ].filter((x): x is string => !!x);
 }
 
 // Mirrors ModelSettings in host/app/catalog.py and _view() in host/app/model_settings.py.
