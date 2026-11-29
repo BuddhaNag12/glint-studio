@@ -46,6 +46,9 @@ pub fn run() {
             secrets::list_providers,
             secrets::set_provider_key,
             secrets::delete_provider_key,
+            secrets::hf_token_status,
+            secrets::set_hf_token,
+            secrets::delete_hf_token,
             secrets::rotate_host_key
         ])
         .build(tauri::generate_context!())

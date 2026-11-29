@@ -111,6 +111,7 @@ def recommend_one(hw: dict, model: CatalogModel, installed: bool) -> dict:
         "cost": speed_cost(model, variant),
         "description": model.description,
         "categories": model.categories,
+        "requires_hf_token": model.requires_hf_token,
         "abilities": {  # what Discover shows on each row
             "steps": model.defaults.steps,
             "negative": model.limits.supports_negative,
@@ -248,14 +249,29 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _is_hf_url(url: str, settings: net.DownloadSettings) -> bool:
+    """True when the download hits Hugging Face (or a configured HF mirror), never ModelScope."""
+    if url.startswith(net.HF):
+        return True
+    return bool(settings.hf_endpoint and url.startswith(settings.hf_endpoint.rstrip("/") + "/"))
+
+
 class Downloads:
     """One model download at a time, run as a background task; the dashboard polls `state`."""
 
-    def __init__(self, client: httpx.AsyncClient, models_dir: Path, retries: int = 5, engine_file: Path | None = None) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        models_dir: Path,
+        retries: int = 5,
+        engine_file: Path | None = None,
+        hf_token: str = "",
+    ) -> None:
         self.client = client
         self.engine_file = engine_file  # its "downloads" key: source, mirror, proxies (app/net.py)
         self.models_dir = models_dir
         self.retries = retries
+        self.hf_token = hf_token.strip()
         self.model_id: str | None = None
         self.state: dict[str, Any] = {}
         self._task: asyncio.Task | None = None
@@ -311,7 +327,8 @@ class Downloads:
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             part = dest.with_name(dest.name + ".part")
-            await self._fetch(net.file_url(f.url, settings), part, f.bytes, before, client)
+            dl_url = net.file_url(f.url, settings)
+            await self._fetch(dl_url, part, f.bytes, before, client, is_hf=_is_hf_url(dl_url, settings))
             size = part.stat().st_size
             if size != f.bytes:
                 part.unlink(missing_ok=True)
@@ -326,16 +343,32 @@ class Downloads:
             before += f.bytes
         self.state["done"] = self.state["total"]
 
-    # shortcut: no Hugging Face token, so gated models (requires_hf_token) can't download yet;
-    # send one from the keychain when the catalog has a gated model.
-    async def _fetch(self, url: str, part: Path, size: int, before: int, client: httpx.AsyncClient | None = None) -> None:
+    async def _fetch(
+        self,
+        url: str,
+        part: Path,
+        size: int,
+        before: int,
+        client: httpx.AsyncClient | None = None,
+        *,
+        is_hf: bool = False,
+    ) -> None:
         for attempt in range(self.retries + 1):
             have = part.stat().st_size if part.exists() else 0
             if have >= size:
                 return
             try:
                 headers = {"Range": f"bytes={have}-"} if have else {}
+                if is_hf and self.hf_token:
+                    headers["Authorization"] = f"Bearer {self.hf_token}"
                 async with (client or self.client).stream("GET", url, headers=headers, follow_redirects=True, timeout=60) as resp:
+                    if resp.status_code in (401, 403) and is_hf:
+                        msg = (
+                            "Hugging Face rejected your token. Check it in Settings → Downloads and accept the model's license on Hugging Face."
+                            if self.hf_token
+                            else "This model needs a Hugging Face token. Add one in Settings → Downloads and accept the model's license on Hugging Face."
+                        )
+                        raise ApiError("provider_auth", msg)
                     if resp.status_code not in (200, 206):
                         raise ApiError("provider_down", f"The download server answered {resp.status_code}.")
                     # 200: the server ignored the range, so start over.

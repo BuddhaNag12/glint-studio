@@ -1,6 +1,6 @@
 import { CSSProperties, FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
-import { api, JobEvent, Model, onJobEvents, Quality, secs, Style } from "./api";
-import { Alert, Icon, iconOr, Tabs, useConfirm } from "./ui";
+import { api, JobEvent, Model, onJobEvents, Quality, secs, Style, System } from "./api";
+import { Alert, Fit, Icon, iconOr, Tabs, useConfirm } from "./ui";
 import History, { HistoryItem } from "./History";
 import StyleEditor, { BLANK, copyOf, Listed } from "./Styles";
 
@@ -39,9 +39,9 @@ type JobView = {
   seed?: number | null;
   data?: { b64_json?: string }[];
 };
-/** One prompt and the image it made. Finished turns are kept in this browser, grouped into chats. */
+/** One prompt and the image it made, persisted by the host in SQLite. */
 type Turn = Omit<JobView, "data"> & {
-  chat?: string; // absent on turns kept before there were several chats: they make up one chat, FIRST
+  chat?: string;
   body: Body;
   modelName: string;
   styleName: string;
@@ -52,14 +52,71 @@ type Turn = Omit<JobView, "data"> & {
   image?: string; // base64 PNG
   preview?: string; // base64 JPEG while sampling; never stored
 };
+// Mirrors Chats.list_chats() in host/app/chats.py.
+type ChatSummary = {
+  id: string;
+  title: string;
+  model: string;
+  created: number;
+  updated: number;
+  count: number;
+  thumb_id: string | null;
+};
 
 // The page scrolls, with the composer stuck to the bottom: the newest turn is at the very end.
 const toEnd = (behavior: ScrollBehavior) => requestAnimationFrame(() => document.scrollingElement?.scrollTo({ top: 1e9, behavior }));
 const finished = (r: { status: string }) => ["done", "failed", "cancelled"].includes(r.status);
 const FIRST = "first";
 const chatOf = (t: Turn) => t.chat ?? FIRST;
-const newChat = () => Date.now().toString(36); // crypto.randomUUID needs https, and the phone page is plain http
+const newChat = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 const WIDE = "(min-width: 1200px)"; // room for the history beside the chat; narrower, it opens as a sheet
+
+const STYLE_AURORAS: Record<string, [string, string, string]> = {
+  "ai-art": ["hsla(275, 78%, 62%, 0.42)", "hsla(328, 80%, 60%, 0.34)", "hsla(215, 85%, 60%, 0.38)"],
+  cartoon: ["hsla(36, 94%, 58%, 0.44)", "hsla(192, 85%, 56%, 0.36)", "hsla(342, 85%, 62%, 0.34)"],
+  realistic: ["hsla(205, 45%, 56%, 0.36)", "hsla(32, 48%, 62%, 0.32)", "hsla(165, 38%, 52%, 0.30)"],
+  anime: ["hsla(328, 86%, 64%, 0.44)", "hsla(252, 82%, 66%, 0.38)", "hsla(195, 88%, 60%, 0.34)"],
+  "3d-render": ["hsla(195, 86%, 56%, 0.42)", "hsla(258, 76%, 64%, 0.36)", "hsla(156, 70%, 52%, 0.32)"],
+  "pixel-art": ["hsla(148, 78%, 52%, 0.40)", "hsla(282, 76%, 60%, 0.36)", "hsla(46, 92%, 56%, 0.34)"],
+  watercolor: ["hsla(188, 72%, 64%, 0.40)", "hsla(338, 70%, 68%, 0.34)", "hsla(44, 78%, 68%, 0.32)"],
+  cinematic: ["hsla(24, 82%, 52%, 0.40)", "hsla(212, 72%, 48%, 0.38)", "hsla(260, 48%, 42%, 0.34)"],
+  "lockscreen-wallpaper": ["hsla(222, 84%, 58%, 0.42)", "hsla(284, 76%, 58%, 0.36)", "hsla(172, 74%, 50%, 0.34)"],
+};
+
+function auroraFor(styleId?: string): [string, string, string] | null {
+  if (!styleId) return null;
+  if (STYLE_AURORAS[styleId]) return STYLE_AURORAS[styleId];
+  let hash = 0;
+  for (let i = 0; i < styleId.length; i++) hash = (hash * 31 + styleId.charCodeAt(i)) >>> 0;
+  const h = hash % 360;
+  return [
+    `hsla(${h}, 76%, 60%, 0.40)`,
+    `hsla(${(h + 52) % 360}, 74%, 58%, 0.34)`,
+    `hsla(${(h + 140) % 360}, 72%, 56%, 0.34)`,
+  ];
+}
+
+// Legacy browser IndexedDB read for one-time migration to host SQLite.
+const legacyIndexedDbTurns = () =>
+  new Promise<Turn[]>((ok) => {
+    try {
+      const open = indexedDB.open("glint-chat", 1);
+      open.onupgradeneeded = () => open.result.createObjectStore("turns", { keyPath: "id" });
+      open.onerror = () => ok([]);
+      open.onsuccess = () => {
+        try {
+          const tx = open.result.transaction("turns", "readonly");
+          const req = tx.objectStore("turns").getAll();
+          tx.oncomplete = () => ok((req.result as Turn[]) ?? []);
+          tx.onerror = () => ok([]);
+        } catch {
+          ok([]);
+        }
+      };
+    } catch {
+      ok([]);
+    }
+  });
 
 // Mirrors Profile in host/app/history.py: "" and null mean the default.
 type Profile = {
@@ -74,24 +131,11 @@ type Profile = {
   negative: string;
 };
 
-// shortcut: the chat lives in this browser's IndexedDB with no cap (a 1024² PNG is ~1.5 MB); add paging or a
-// limit if people keep hundreds of images here.
-const store = (mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest | void) =>
-  new Promise<unknown>((ok, fail) => {
-    const open = indexedDB.open("glint-chat", 1);
-    open.onupgradeneeded = () => open.result.createObjectStore("turns", { keyPath: "id" });
-    open.onerror = () => fail(open.error);
-    open.onsuccess = () => {
-      const tx = open.result.transaction("turns", mode);
-      const req = fn(tx.objectStore("turns"));
-      tx.oncomplete = () => ok(req?.result);
-      tx.onerror = () => fail(tx.error);
-    };
-  });
-
 /** A chat: each message is a full prompt, each reply the image it made. `phone` is the paired-phone page. */
 export default function Generate({ phone }: { phone?: boolean }) {
   const [models, setModels] = useState<Model[]>([]);
+  const [fits, setFits] = useState<Record<string, Fit>>({});
+  const [loadedModel, setLoadedModel] = useState<string | null>(null);
   const [styles, setStyles] = useState<Listed[]>([]);
   const [modelId, setModelId] = useState("");
   const [styleId, setStyleId] = useState("");
@@ -104,6 +148,8 @@ export default function Generate({ phone }: { phone?: boolean }) {
   const [prompt, setPrompt] = useState("");
   const [panel, setPanel] = useState<"" | "style" | "more">(""); // the drawer open above the prompt
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [chatList, setChatList] = useState<ChatSummary[]>([]);
+  const [chatQuery, setChatQuery] = useState("");
   const [editing, setEditing] = useState<{ style: Style; fresh: boolean } | null>(null);
   const [full, setFull] = useState<Turn | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -113,7 +159,8 @@ export default function Generate({ phone }: { phone?: boolean }) {
   const [side, setSide] = useState<"chats" | "images">("chats");
   const live = useRef(turns);
   live.current = turns;
-  const kept = useRef(new Set<string>());
+  const chatIdRef = useRef(chatId);
+  chatIdRef.current = chatId;
   const box = useRef<HTMLTextAreaElement>(null);
   const composer = useRef<HTMLDivElement>(null);
 
@@ -141,45 +188,95 @@ export default function Generate({ phone }: { phone?: boolean }) {
       (r) => (setStyles(r.styles), r.styles),
       (e) => (setError(e.message), [] as Listed[]),
     );
-  useEffect(() => {
-    api<{ models: Model[] }>("/api/v1/models").then((r) => {
-      setModels(r.models);
-      setModelId((id) => id || r.models[0]?.id || "");
-    }, (e) => setError(e.message));
-    loadStyles();
-    store("readonly", (s) => s.getAll()).then((all) => {
-      // Turns kept before the merge fix hold seconds; any real ms time is past 1e12.
-      const old = (all as Turn[]).map((t) => (t.created < 1e12 ? { ...t, created: t.created * 1000 } : t)).sort((a, b) => a.created - b.created);
-      old.filter(finished).forEach((t) => kept.current.add(t.id));
-      setTurns((now) => [...old, ...now.filter((t) => !old.some((o) => o.id === t.id))]);
-      // Reopen the latest chat, unless a message went out before the kept ones loaded.
-      if (old.length) setChatId((id) => (live.current.some((t) => chatOf(t) === id) ? id : chatOf(old[old.length - 1])));
-      // Jobs still going when the page was left: catch up, or mark them lost if the engine restarted since.
-      for (const t of old.filter((t) => !finished(t)))
+  const loadChats = (query = chatQuery) =>
+    api<{ chats: ChatSummary[] }>(`/api/v1/chats?q=${encodeURIComponent(query.trim())}`).then(
+      (r) => (setChatList(r.chats), r.chats),
+      () => [] as ChatSummary[],
+    );
+  const loadChat = (id: string, availableModels?: Model[]) =>
+    api<{ id: string; model: string; turns: Turn[] }>(`/api/v1/chats/${id}`).then((c) => {
+      setChatId(c.id);
+      setTurns(c.turns);
+      const list = availableModels ?? models;
+      if (c.model && list.some((m) => m.id === c.model)) setModelId(c.model);
+      for (const t of c.turns.filter((x) => !finished(x)))
         api<JobView>(`/api/v1/jobs/${t.id}`).then(
           ({ data, ...v }) => merge(t.id, { ...v, image: data?.[0]?.b64_json }),
           () => merge(t.id, { status: "failed", error: { code: "lost", message: "This one was lost when the engine restarted." } }),
         );
       toEnd("auto");
-    }, () => {}); // no IndexedDB (a private window): the chat just isn't kept
+    }, (e) => setError(e.message));
+
+  const chatQueryInit = useRef(true);
+  useEffect(() => {
+    let tryPrefill: { model?: string; prompt?: string } | null = null;
+    try {
+      const raw = sessionStorage.getItem("glint-try");
+      if (raw) {
+        sessionStorage.removeItem("glint-try");
+        tryPrefill = JSON.parse(raw);
+      }
+    } catch {}
+    const modelsReq = api<{ models: Model[] }>("/api/v1/models").then(
+      (r) => {
+        setModels(r.models);
+        const wanted = tryPrefill?.model && r.models.some((m) => m.id === tryPrefill.model) ? tryPrefill.model : "";
+        setModelId((id) => wanted || id || r.models[0]?.id || "");
+        if (tryPrefill?.prompt) setPrompt(tryPrefill.prompt);
+        return r.models;
+      },
+      (e) => (setError(e.message), [] as Model[]),
+    );
+    loadStyles();
+    if (!phone) {
+      api<{ models: { id: string; fit: Fit }[] }>("/api/v1/local-models")
+        .then((r) => setFits(Object.fromEntries(r.models.map((m) => [m.id, m.fit]))), () => {});
+      api<System>("/api/v1/system")
+        .then((s) => setLoadedModel(s.engine.model.status === "loaded" ? s.engine.model.model : null), () => {});
+    }
+    Promise.all([modelsReq, loadChats("")]).then(async ([loadedModels, list]) => {
+      if (!list.length && !localStorage.getItem("glint-chats-migrated")) {
+        const legacy = await legacyIndexedDbTurns();
+        const done = legacy.filter(finished).map((t) => ({
+          ...t,
+          chat: chatOf(t),
+          created: t.created < 1e12 ? t.created * 1000 : t.created,
+        }));
+        if (done.length) {
+          await api("/api/v1/chats/import", { method: "POST", body: JSON.stringify({ turns: done }) }).catch(() => {});
+          list = await loadChats("");
+        }
+        try {
+          localStorage.setItem("glint-chats-migrated", "1");
+        } catch {}
+      }
+      if (!tryPrefill && list.length && !live.current.length) {
+        loadChat(list[0].id, loadedModels).catch(() => {});
+      }
+    });
   }, []);
 
-  // Keep each turn once it has its final state; the image arrives a moment after the "done" event.
   useEffect(() => {
-    for (const t of turns)
-      if (finished(t) && (t.status !== "done" || t.image) && !kept.current.has(t.id)) {
-        kept.current.add(t.id);
-        const { preview: _p, ...rest } = t;
-        store("readwrite", (s) => s.put(rest)).catch(() => {});
-      }
-  }, [turns]);
+    if (chatQueryInit.current) {
+      chatQueryInit.current = false;
+      return;
+    }
+    const t = setTimeout(() => loadChats(chatQuery), chatQuery ? 200 : 0);
+    return () => clearTimeout(t);
+  }, [chatQuery]);
 
   // A finished turn never goes back to unfinished, whichever of the event and the fetch lands last.
   // The job's own `created` is in seconds; the turn keeps its ms one.
   const merge = (id: string, v: Partial<Turn>) =>
     setTurns((all) => all.map((t) => (t.id !== id || (finished(t) && !finished({ status: v.status ?? t.status })) ? t : { ...t, ...v, created: t.created })));
   const refresh = (id: string) =>
-    api<JobView>(`/api/v1/jobs/${id}`).then(({ data, ...v }) => merge(id, { ...v, image: data?.[0]?.b64_json }), () => {});
+    api<JobView>(`/api/v1/jobs/${id}`).then(
+      ({ data, ...v }) => {
+        merge(id, { ...v, image: data?.[0]?.b64_json });
+        if (finished(v)) loadChats();
+      },
+      () => {},
+    );
 
   // Events carry progress and previews; the image and seed come from the job once it's done. After a
   // reconnect, catch up on every unfinished turn, since its events may have been missed.
@@ -188,7 +285,13 @@ export default function Generate({ phone }: { phone?: boolean }) {
       onJobEvents(
         ({ event, preview, ...e }: JobEvent) => {
           merge(e.id, event === "preview" ? { ...e, preview } : e);
-          if (finished(e)) refresh(e.id);
+          if (finished(e)) {
+            refresh(e.id);
+            if (!phone) {
+              api<System>("/api/v1/system")
+                .then((s) => setLoadedModel(s.engine.model.status === "loaded" ? s.engine.model.model : null), () => {});
+            }
+          }
         },
         () => live.current.filter((t) => !finished(t)).forEach((t) => refresh(t.id)),
       ),
@@ -208,18 +311,24 @@ export default function Generate({ phone }: { phone?: boolean }) {
     setQuality("");
     setSteps("");
     setCfg("");
+    if (chatList.some((c) => c.id === chatIdRef.current)) {
+      api(`/api/v1/chats/${chatIdRef.current}`, { method: "PATCH", body: JSON.stringify({ model: id }) })
+        .then(() => loadChats(), () => {});
+    }
   };
 
   const send = (body: Body, m: Model, styleName: string, shapeName: string) => {
     // The frame takes the image's shape before the image exists: the shape asked for, the style's, or the model's.
     const named = shapeName || String(styles.find((s) => s.id === body.style)?.overrides.shape ?? "") || m.defaults.shape;
     const [w, h] = m.limits.sizes[named] ?? [1, 1];
+    const activeChat = chatIdRef.current;
     setError(null);
     api<JobView>("/api/v1/jobs", { method: "POST", body: JSON.stringify(body) }).then(
       (job) => {
-        const turn: Turn = { ...job, chat: chatId, progress: 0, elapsed_ms: null, error: null, body, modelName: m.name, styleName, shape: shapeName, w, h, created: Date.now() };
+        const turn: Turn = { ...job, chat: activeChat, progress: 0, elapsed_ms: null, error: null, body, modelName: m.name, styleName, shape: shapeName, w, h, created: Date.now() };
         setTurns((all) => [...all, turn]);
-        store("readwrite", (s) => s.put(turn)).catch(() => {}); // kept now too, so leaving the page doesn't lose it
+        api(`/api/v1/chats/${activeChat}/turns`, { method: "POST", body: JSON.stringify(turn) })
+          .then(() => loadChats(), () => {});
         toEnd("smooth");
         refresh(job.id); // in case it finished before it was in the list
       },
@@ -325,30 +434,49 @@ export default function Generate({ phone }: { phone?: boolean }) {
   };
   const cancel = (id: string) => api(`/api/v1/jobs/${id}`, { method: "DELETE" }).catch((e) => setError(e.message));
   const shown = turns.filter((t) => chatOf(t) === chatId);
-  const startChat = () => (setChatId(newChat()), box.current?.focus());
-  const openChat = (id: string) => (setChatId(id), setSheet(false), toEnd("auto"));
-  // The images stay in the host's history (the Images tab); only the chat goes.
-  const forget = (gone: Turn[]) => {
-    store("readwrite", (s) => gone.forEach((t) => s.delete(t.id))).catch(() => {});
-    gone.forEach((t) => kept.current.delete(t.id));
-    setTurns((all) => all.filter((t) => !gone.includes(t)));
+  const startChat = () => (setChatId(newChat()), setTurns([]), box.current?.focus());
+  const openChat = (id: string) => {
+    setSheet(false);
+    loadChat(id);
   };
+  const renameChat = (id: string, title: string): Promise<void> =>
+    api(`/api/v1/chats/${id}`, { method: "PATCH", body: JSON.stringify({ title }) }).then(
+      () => void loadChats(),
+      (e) => setError(e.message),
+    );
   const deleteChat = (id: string, title: string) =>
-    confirm.ask({ title: "Delete this chat?", body: `"${title}" goes from this browser. Its images stay under Images.`, action: "Delete chat" }).then((ok) => {
+    confirm.ask({ title: "Delete this chat?", body: `"${title}" goes from Glint Studio. Its images stay under Images.`, action: "Delete chat" }).then((ok) => {
       if (!ok) return;
-      forget(turns.filter((t) => chatOf(t) === id));
-      if (id === chatId) setChatId(newChat());
+      api(`/api/v1/chats/${id}`, { method: "DELETE" }).then(() => {
+        loadChats();
+        if (id === chatId) startChat();
+      }, (e) => setError(e.message));
     });
   const deleteAll = () =>
-    confirm.ask({ title: "Delete all chats?", body: "Every chat goes from this browser. The images stay under Images.", action: "Delete all" }).then((ok) => {
+    confirm.ask({ title: "Delete all chats?", body: "Every chat goes from Glint Studio. The images stay under Images.", action: "Delete all" }).then((ok) => {
       if (!ok) return;
-      forget(turns.filter(finished));
-      setChatId(newChat());
+      api("/api/v1/chats", { method: "DELETE" }).then(() => {
+        setChatList([]);
+        startChat();
+      }, (e) => setError(e.message));
     });
   const past = (
     <>
       <Tabs label="History" value={side} onChange={setSide} options={[["chats", "Chats"], ["images", "Images"]]} />
-      {side === "chats" ? <Chats turns={turns} current={chatId} onOpen={openChat} onDelete={deleteChat} onDeleteAll={deleteAll} /> : history}
+      {side === "chats" ? (
+        <Chats
+          chats={chatList}
+          query={chatQuery}
+          onQuery={setChatQuery}
+          current={chatId}
+          onOpen={openChat}
+          onRename={renameChat}
+          onDelete={deleteChat}
+          onDeleteAll={deleteAll}
+        />
+      ) : (
+        history
+      )}
     </>
   );
 
@@ -417,19 +545,6 @@ export default function Generate({ phone }: { phone?: boolean }) {
                   <div className="more-panel form">
                     {!phone && <Profiles current={current} onApply={apply} />}
                     <div className="two">
-                      {models.length > 1 && (
-                        <label>
-                          Model
-                          <select value={modelId} onChange={(e) => pickModel(e.target.value)}>
-                            {models.map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.name}
-                                {m.cloud ? " (cloud, may use credits)" : ""}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      )}
                       {qualities.length > 0 && (
                         <label>
                           Quality
@@ -500,6 +615,34 @@ export default function Generate({ phone }: { phone?: boolean }) {
               placeholder={style ? `Describe the image · ${style.name}` : "Describe the image"}
             />
             <div className="composer-row">
+              {models.length > 0 && (
+                <label className="pill">
+                  <Icon name={model?.cloud ? "globe" : "cpu"} size={16} />
+                  <span className="sr-only">Model</span>
+                  <select value={modelId} onChange={(e) => pickModel(e.target.value)}>
+                    {models.map((m) => {
+                      const mark =
+                        loadedModel === m.id
+                          ? " · in memory"
+                          : m.cloud
+                            ? " · cloud"
+                            : fits[m.id] === "great"
+                              ? " · great fit"
+                              : fits[m.id] === "slow"
+                                ? " · slow"
+                                : fits[m.id] === "wont_fit"
+                                  ? " · won't fit"
+                                  : "";
+                      return (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                          {mark}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+              )}
               <button type="button" className={panel === "style" ? "pill on" : "pill"} aria-expanded={panel === "style"} aria-label={`Style: ${style?.name ?? "None"}`} onClick={() => setPanel(panel === "style" ? "" : "style")}>
                 {style && thumbOf(style) ? <img className="pill-art" src={thumbOf(style)} alt="" /> : <Icon name={style ? iconOr(style.icon) : "palette"} size={16} />}
                 <span className="pill-name">{style?.name ?? "Style"}</span>
@@ -527,6 +670,13 @@ export default function Generate({ phone }: { phone?: boolean }) {
                 <Icon name="up" size={20} />
               </button>
             </div>
+            {!phone && model && !model.cloud && loadedModel !== model.id && (
+              <span className="composer-note">
+                {loadedModel
+                  ? `Will load ${model.name} into memory first.`
+                  : "Will load into memory on your next image."}
+              </span>
+            )}
           </div>
         </form>
 
@@ -636,7 +786,13 @@ function TurnView({
   onFull: (t: Turn) => void;
 }) {
   const tags = [t.styleName, t.shape].filter(Boolean);
-  const frame = { aspectRatio: `${t.w} / ${t.h}`, "--ratio": t.w / t.h, "--p": t.progress } as CSSProperties;
+  const aurora = auroraFor(t.body.style);
+  const frame = {
+    aspectRatio: `${t.w} / ${t.h}`,
+    "--ratio": t.w / t.h,
+    "--p": t.progress,
+    ...(aurora ? { "--aurora-a": aurora[0], "--aurora-b": aurora[1], "--aurora-c": aurora[2] } : {}),
+  } as CSSProperties;
   const label =
     t.status === "queued"
       ? t.queue_position
@@ -730,54 +886,144 @@ function Lightbox({ t, onClose }: { t: Turn; onClose: () => void }) {
   );
 }
 
-/** The history as a side sheet, on screens too narrow for it beside the chat. */
-/** The chats kept in this browser, newest first: open one, or delete one or all of them. */
+const chatThumbs = new Map<string, Promise<string>>();
+function chatThumbOf(turnId: string): Promise<string> {
+  let p = chatThumbs.get(turnId);
+  if (!p) {
+    p = api<{ b64_json: string }>(`/api/v1/chats/image/${turnId}`).then((r) => r.b64_json);
+    p.catch(() => chatThumbs.delete(turnId));
+    chatThumbs.set(turnId, p);
+    if (chatThumbs.size > 60) chatThumbs.delete(chatThumbs.keys().next().value!);
+  }
+  return p;
+}
+
+function ChatThumb({ id }: { id: string }) {
+  const [src, setSrc] = useState<string>();
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let live = true;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (!entries[0].isIntersecting) return;
+        io.disconnect();
+        chatThumbOf(id).then((b) => live && setSrc(b), () => {});
+      },
+      { rootMargin: "160px" },
+    );
+    io.observe(el);
+    return () => {
+      live = false;
+      io.disconnect();
+    };
+  }, [id]);
+  return <span ref={ref} className="thumb">{src && <img src={`data:image/png;base64,${src}`} alt="" />}</span>;
+}
+
+/** Chats persisted on the host, newest first: search, rename, open, or delete one or all of them. */
 function Chats({
-  turns,
+  chats,
+  query,
+  onQuery,
   current,
   onOpen,
+  onRename,
   onDelete,
   onDeleteAll,
 }: {
-  turns: Turn[];
+  chats: ChatSummary[];
+  query: string;
+  onQuery: (q: string) => void;
   current: string;
   onOpen: (id: string) => void;
+  onRename: (id: string, title: string) => Promise<void>;
   onDelete: (id: string, title: string) => void;
   onDeleteAll: () => void;
 }) {
-  const byChat = new Map<string, Turn[]>();
-  for (const t of turns) byChat.set(chatOf(t), [...(byChat.get(chatOf(t)) ?? []), t]);
-  const chats = [...byChat].map(([id, ts]) => ({ id, ts, last: ts[ts.length - 1] })).sort((a, b) => b.last.created - a.last.created);
-  if (!chats.length) return <p className="muted small">Your chats show up here.</p>;
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const saveRename = (id: string) => {
+    const next = draft.trim();
+    if (!next) return;
+    onRename(id, next).then(() => setRenaming(null));
+  };
+
   return (
     <div className="history">
-      <ul className="history-list">
-        {chats.map(({ id, ts, last }) => {
-          const title = ts[0].body.prompt;
-          const image = [...ts].reverse().find((t) => t.image)?.image;
-          const n = ts.filter((t) => t.status === "done").length;
-          return (
-            <li key={id} className="chat-item">
-              <button type="button" className="chat-open" aria-current={id === current || undefined} onClick={() => onOpen(id)}>
-                <span className="thumb">{image && <img src={`data:image/png;base64,${image}`} alt="" />}</span>
-                <span>
-                  <span className="chat-title">{title}</span>
-                  <span className="meta num">
-                    {n === 1 ? "1 image" : `${n} images`} · {new Date(last.created).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
-                  </span>
-                </span>
-              </button>
-              <button type="button" className="icon" aria-label={`Delete chat: ${title}`} title="Delete chat" onClick={() => onDelete(id, title)}>
-                <Icon name="trash" size={16} />
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      <button type="button" className="ghost small" onClick={onDeleteAll}>
-        <Icon name="trash" size={16} />
-        Delete all chats
-      </button>
+      <input type="search" aria-label="Search chats" placeholder="Search chats" value={query} onChange={(e) => onQuery(e.target.value)} />
+      {!chats.length && <p className="muted small">{query.trim() ? "No chats match." : "Your chats show up here."}</p>}
+      {chats.length > 0 && (
+        <>
+          <ul className="history-list">
+            {chats.map((c) => (
+              <li key={c.id} className="chat-item">
+                {renaming === c.id ? (
+                  <form
+                    className="chat-rename"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      saveRename(c.id);
+                    }}
+                  >
+                    <input
+                      value={draft}
+                      maxLength={120}
+                      autoFocus
+                      aria-label="Chat title"
+                      onChange={(e) => setDraft(e.target.value)}
+                      onKeyDown={(e) => e.key === "Escape" && setRenaming(null)}
+                    />
+                    <button type="submit" className="icon" aria-label="Save name" title="Save" disabled={!draft.trim()}>
+                      <Icon name="check" size={14} />
+                    </button>
+                    <button type="button" className="icon" aria-label="Cancel rename" title="Cancel" onClick={() => setRenaming(null)}>
+                      <Icon name="x" size={14} />
+                    </button>
+                  </form>
+                ) : (
+                  <>
+                    <button type="button" className="chat-open" aria-current={c.id === current || undefined} onClick={() => onOpen(c.id)}>
+                      {c.thumb_id ? <ChatThumb id={c.thumb_id} /> : <span className="thumb" />}
+                      <span>
+                        <span className="chat-title">{c.title}</span>
+                        <span className="meta num">
+                          {c.count === 1 ? "1 image" : `${c.count} images`} · {new Date(c.updated).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
+                        </span>
+                      </span>
+                    </button>
+                    <div className="chat-item-acts">
+                      <button
+                        type="button"
+                        className="icon"
+                        aria-label={`Rename chat: ${c.title}`}
+                        title="Rename chat"
+                        onClick={() => (setRenaming(c.id), setDraft(c.title))}
+                      >
+                        <Icon name="pencil" size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon danger"
+                        aria-label={`Delete chat: ${c.title}`}
+                        title="Delete chat"
+                        onClick={() => onDelete(c.id, c.title)}
+                      >
+                        <Icon name="trash" size={15} />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+          <button type="button" className="ghost small" onClick={onDeleteAll}>
+            <Icon name="trash" size={16} />
+            Delete all chats
+          </button>
+        </>
+      )}
     </div>
   );
 }

@@ -91,6 +91,29 @@ class History:
             raise ApiError("not_found", "That image isn't in the history any more.") from None
         return {**_public(meta), "b64_json": base64.b64encode(data).decode("ascii")}
 
+    def latest_by_model(self) -> dict[str, str]:
+        """Newest saved history item id per model, for previews on the Models page."""
+        if self.folder is None or not self.folder.is_dir():
+            return {}
+        latest: dict[str, str] = {}
+        for path in sorted(self.folder.glob("*.json"), reverse=True):
+            meta = self._read(path)
+            if meta is None:
+                continue
+            model_id = meta.get("model")
+            item_id = meta.get("id")
+            filename = meta.get("file")
+            if (
+                isinstance(model_id, str)
+                and model_id
+                and model_id not in latest
+                and isinstance(item_id, str)
+                and isinstance(filename, str)
+                and (self.folder / Path(filename).name).is_file()
+            ):
+                latest[model_id] = item_id
+        return latest
+
 
 def _public(meta: dict) -> dict:
     return {k: v for k, v in meta.items() if k not in ("key", "file")}

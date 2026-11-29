@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import type { HostInfo } from "../../pages/Setup";
 import { api } from "../api";
 import { Alert, SettingRow, SettingsSection } from "../ui";
 
@@ -12,6 +14,7 @@ type Dl = {
   no_proxy: string | null;
   ca_bundle: string | null;
 };
+type DlResponse = Dl & { hf_token_set?: boolean; error: string | null };
 type Field = Exclude<keyof Dl, "source">;
 
 const DEFAULTS: Dl = { source: "huggingface", hf_endpoint: null, http_proxy: null, https_proxy: null, no_proxy: null, ca_bundle: null };
@@ -28,29 +31,77 @@ const FIELDS: [Field, string, string, string][] = [
 ];
 
 /** Settings › Downloads: where model files come from, and the proxy they come through. Text fields save when you leave them. */
-export default function Downloads() {
+export default function Downloads({ onHost }: { onHost?: (h: HostInfo) => void } = {}) {
   const [saved, setSaved] = useState<Dl | null>(null);
   const [draft, setDraft] = useState<Dl>(DEFAULTS);
   const [error, setError] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<{ available: boolean; enabled: boolean } | null>(null);
+  const [hfTokenSet, setHfTokenSet] = useState<boolean>(false);
+  const [hfToken, setHfToken] = useState("");
+  const [tokenBusy, setTokenBusy] = useState(false);
+  const [tokenNote, setTokenNote] = useState<string | null>(null);
+  const inApp = typeof onHost === "function" && "__TAURI_INTERNALS__" in window;
 
   useEffect(() => {
     api<{ available: boolean; enabled: boolean }>("/api/v1/catalog").then(setCatalog, () => setCatalog(null));
   }, []);
+  useEffect(() => {
+    if (!inApp) return;
+    invoke<boolean>("hf_token_status").then(setHfTokenSet, () => {});
+  }, [inApp]);
   const setChecking = (enabled: boolean) =>
     api<{ available: boolean; enabled: boolean }>("/api/v1/catalog", { method: "PUT", body: JSON.stringify({ enabled }) }).then(
       setCatalog,
       (e) => setError(e.message),
     );
 
-  const apply = ({ error, ...s }: Dl & { error: string | null }) => (setSaved(s), setDraft(s), setError(error));
+  const apply = ({ error, hf_token_set, ...s }: DlResponse) => {
+    setSaved(s);
+    setDraft(s);
+    setError(error);
+    if (typeof hf_token_set === "boolean" && !inApp) setHfTokenSet(hf_token_set);
+  };
   useEffect(() => {
-    api<Dl & { error: string | null }>("/api/v1/settings/downloads").then(apply, (e) => setError(e.message));
+    api<DlResponse>("/api/v1/settings/downloads").then(apply, (e) => setError(e.message));
   }, []);
   const save = (next: Dl) =>
-    api<Dl & { error: string | null }>("/api/v1/settings/downloads", { method: "PUT", body: JSON.stringify(next) }).then(apply, (e) =>
+    api<DlResponse>("/api/v1/settings/downloads", { method: "PUT", body: JSON.stringify(next) }).then(apply, (e) =>
       setError(e.message),
     );
+
+  const saveToken = async () => {
+    setTokenBusy(true);
+    setTokenNote(null);
+    setError(null);
+    try {
+      const h = await invoke<HostInfo>("set_hf_token", { token: hfToken });
+      onHost?.(h);
+      setHfToken("");
+      setHfTokenSet(true);
+      setTokenNote("Saved in your system keychain.");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setTokenBusy(false);
+    }
+  };
+
+  const removeToken = async () => {
+    setTokenBusy(true);
+    setTokenNote(null);
+    setError(null);
+    try {
+      const h = await invoke<HostInfo>("delete_hf_token");
+      onHost?.(h);
+      setHfToken("");
+      setHfTokenSet(false);
+      setTokenNote("Removed from your system keychain.");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setTokenBusy(false);
+    }
+  };
 
   const changed = saved !== null && JSON.stringify(saved) !== JSON.stringify(DEFAULTS);
   return (
@@ -86,6 +137,41 @@ export default function Downloads() {
                 </label>
               ))}
             </div>
+          </SettingRow>
+          <SettingRow
+            label="Hugging Face token"
+            id="dl-hf-token"
+            hint={
+              inApp
+                ? "Needed only for gated models on Hugging Face. Kept in your system keychain, never on disk."
+                : "Needed only for gated models on Hugging Face. Set or remove it in Glint Studio → Settings → Downloads."
+            }
+          >
+            {inApp ? (
+              <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                <input
+                  id="dl-hf-token"
+                  type="password"
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder={hfTokenSet ? "Saved. Paste a new token to replace it." : "hf_…"}
+                  value={hfToken}
+                  disabled={tokenBusy}
+                  onChange={(e) => setHfToken(e.target.value)}
+                />
+                <button type="button" className="primary small" onClick={saveToken} disabled={tokenBusy || !hfToken.trim()}>
+                  Save
+                </button>
+                {hfTokenSet && (
+                  <button type="button" className="ghost small" onClick={removeToken} disabled={tokenBusy}>
+                    Remove
+                  </button>
+                )}
+                {tokenNote && <span className="cap">{tokenNote}</span>}
+              </div>
+            ) : (
+              <span className="cap">{hfTokenSet ? "Saved in system keychain" : "Not set"}</span>
+            )}
           </SettingRow>
           {FIELDS.map(([key, label, hint, placeholder]) => (
             <SettingRow key={key} id={`dl-${key}`} label={label} hint={hint}>

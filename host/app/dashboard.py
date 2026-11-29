@@ -21,9 +21,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
+from app import net
 from app.auth import require_main_key
 from app.catalog import CatalogModel
 from app.errors import ApiError
+from app.hf_search import search as hf_search_models
 from app.keys import Key, KeyFields
 from app.local_models import (
     Downloads,
@@ -181,9 +183,77 @@ async def local_models(request: Request) -> dict:
     extra = await asyncio.to_thread(rank, [m for m in models if m.id in templates])
     for row in extra:  # ComfyUI's templates: their own section, not tested here
         row["tier"], row["speed_note"] = "comfyui", None
+    user_ids = request.app.state.user_models.ids
+    latest = await asyncio.to_thread(request.app.state.history.latest_by_model)
     for row in rows + extra:
         row["download"] = downloads.view(row["id"])
-    return {"hardware": hw, "models": rows + extra, "memory": memory_split(hw), "unlock": unlockable(hw, rows)}
+        row["user_added"] = row["id"] in user_ids
+        row["latest_history_id"] = latest.get(row["id"])
+    return {
+        "hardware": hw,
+        "models": rows + extra,
+        "memory": memory_split(hw),
+        "unlock": unlockable(hw, rows),
+        "hf_token_set": bool(request.app.state.settings.hf_token.strip()),
+    }
+
+
+class HfAddRequest(BaseModel):
+    repo: str
+    file_name: str | None = None
+
+
+@router.get("/api/v1/local-models/search", dependencies=[Depends(require_main_key), Depends(local_only)])
+async def search_hf_models(request: Request, q: str = Query(default="", max_length=120)) -> dict:
+    """Search Hugging Face for single-checkpoint models from supported workflow families."""
+    dl_settings = await asyncio.to_thread(net.read, _engine_file(request))
+    own = net.client(dl_settings)
+    client = own or request.app.state.http_client
+    cache = getattr(request.app.state, "hf_featured_cache", None)
+    if cache is None:
+        cache = request.app.state.hf_featured_cache = {}
+    try:
+        results = await hf_search_models(
+            q,
+            client,
+            dl_settings,
+            request.app.state.settings.hf_token,
+            request.app.state.user_models.ids,
+            set(request.app.state.models),
+            cache,
+        )
+    finally:
+        if own:
+            await own.aclose()
+    return {"results": results}
+
+
+@router.post("/api/v1/local-models/search", status_code=201, dependencies=[Depends(require_main_key), Depends(local_only)])
+async def add_hf_model(body: HfAddRequest, request: Request) -> dict:
+    """Save a supported Hugging Face model as a user catalog entry (verified with HF tree size & sha256)."""
+    dl_settings = await asyncio.to_thread(net.read, _engine_file(request))
+    own = net.client(dl_settings)
+    client = own or request.app.state.http_client
+    try:
+        model = await request.app.state.user_models.add(
+            body.repo.strip(),
+            body.file_name.strip() if body.file_name else None,
+            client,
+            dl_settings,
+            request.app.state.settings.hf_token,
+        )
+    finally:
+        if own:
+            await own.aclose()
+    return {"id": model.id, "name": model.name}
+
+
+@router.delete("/api/v1/local-models/search/{model_id}", dependencies=[Depends(require_main_key), Depends(local_only)])
+async def remove_hf_model(model_id: str, request: Request) -> dict:
+    """Remove a user-added Hugging Face model from the catalog (leaves downloaded weights to DELETE /local-models/{id})."""
+    if not request.app.state.user_models.remove(model_id):
+        raise ApiError("not_found", f"No added Hugging Face model '{model_id}'.")
+    return {"removed": model_id}
 
 
 @router.post("/api/v1/local-models/{model_id}/download", status_code=202, dependencies=[Depends(require_main_key)])

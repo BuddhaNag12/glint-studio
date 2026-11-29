@@ -25,11 +25,17 @@ router = APIRouter(prefix="/api/v1/settings", dependencies=[Depends(require_main
 async def downloads(request: Request) -> dict:
     """The saved values, and what's wrong with them (a CA file deleted since), if anything."""
     path = _engine_file(request)
+    token_set = bool(request.app.state.settings.hf_token.strip())
     try:
-        return {**(await asyncio.to_thread(net.read, path)).model_dump(), "error": None}
+        return {**(await asyncio.to_thread(net.read, path)).model_dump(), "hf_token_set": token_set, "error": None}
     except ApiError as exc:
         raw = get_setting(path, "downloads", {})
-        return {**net.DEFAULT.model_dump(), **{k: raw[k] for k in net.DEFAULT.model_dump() if k in raw}, "error": exc.message}
+        return {
+            **net.DEFAULT.model_dump(),
+            **{k: raw[k] for k in net.DEFAULT.model_dump() if k in raw},
+            "hf_token_set": token_set,
+            "error": exc.message,
+        }
 
 
 @router.put("/downloads")

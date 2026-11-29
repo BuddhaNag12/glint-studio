@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -106,3 +107,38 @@ def test_a_failed_check_says_why_in_plain_words(tmp_path: Path) -> None:
 
     assert asyncio.run(check("https://x.test/missing")) == "No new models are published yet."
     assert asyncio.run(check("https://x.test/broken")) == "The server answered 500."
+
+
+def test_fetch_verifies_sha256_before_applying(tmp_path: Path) -> None:
+    data = bundle(_catalog_with_extra(tmp_path))
+    raw = json.dumps(data).encode("utf-8")
+    good_sha = f"{hashlib.sha256(raw).hexdigest()}  catalog.json\n"
+    engine_file = tmp_path / "data" / "engine.json"
+    engine_file.parent.mkdir()
+    engine_file.write_text("{}")
+
+    def run_refresh(sha_text: str) -> tuple[catalog_refresh.CatalogRefresh, dict]:
+        models: dict = {}
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            if str(req.url).endswith(".sha256"):
+                return httpx.Response(200, text=sha_text)
+            return httpx.Response(200, content=raw)
+
+        async def go():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                refresh = catalog_refresh.CatalogRefresh("https://x.test/catalog.json", engine_file, models, client)
+                await refresh.refresh()
+                return refresh
+
+        return asyncio.run(go()), models
+
+    ok_refresh, ok_models = run_refresh(good_sha)
+    assert ok_refresh.error is None and "extra" in ok_models
+
+    bad_refresh, bad_models = run_refresh("0" * 64)
+    assert bad_refresh.error == "The online catalog failed its integrity check."
+    assert "extra" in bad_models  # previous good cache survives
+
+    junk_refresh, _ = run_refresh("not-a-sha256")
+    assert junk_refresh.error == "The online catalog checksum is invalid."

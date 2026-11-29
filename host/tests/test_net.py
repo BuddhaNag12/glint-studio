@@ -93,7 +93,11 @@ def test_download_settings_endpoints(tmp_path: Path) -> None:
     engine.write_text(json.dumps({"preload": True}))
     app, _, _ = _setup_test_app(tmp_path, engine_file=engine, keys_file=tmp_path / "keys.json", allowed_hosts=["testserver"])
     with TestClient(app, client=LOCAL) as client:
-        assert client.get("/api/v1/settings/downloads", headers=AUTH).json() == {**net.DEFAULT.model_dump(), "error": None}
+        assert client.get("/api/v1/settings/downloads", headers=AUTH).json() == {
+            **net.DEFAULT.model_dump(),
+            "hf_token_set": False,
+            "error": None,
+        }
         res = client.put("/api/v1/settings/downloads", json={"source": "huggingface", "ca_bundle": "/nope.pem"}, headers=AUTH)
         assert res.status_code == 422 and "ca_bundle" in res.json()["error"]["message"]
         res = client.put("/api/v1/settings/downloads", json={"hf_endpoint": "https://hf-mirror.com/"}, headers=AUTH)

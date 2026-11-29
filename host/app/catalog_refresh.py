@@ -13,6 +13,8 @@ Build the file:  python -m app.catalog_refresh build ../catalog > catalog.json
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import re
@@ -21,6 +23,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from fastapi import APIRouter, Depends, Request
@@ -37,6 +40,8 @@ logger = logging.getLogger(__name__)
 
 SCHEMA = 1
 MAX_BYTES = 2_000_000  # the whole catalog is a few KB per model
+MAX_SHA_BYTES = 1024
+SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 SETTING = "catalog_refresh"
 WORKFLOW_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -102,6 +107,18 @@ def load_cached(cache_dir: Path | None, builtin: set[str]) -> dict[str, CatalogM
     return {k: v for k, v in models.items() if k not in builtin}
 
 
+def _checksum_url(url: str) -> str:
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, f"{parts.path}.sha256", parts.query, parts.fragment))
+
+
+def _parse_sha256(text: str) -> str:
+    token = (text.strip().split() or [""])[0].lower()
+    if not SHA256_HEX.match(token):
+        raise CatalogError("The online catalog checksum is invalid.")
+    return token
+
+
 async def fetch(client: httpx.AsyncClient, url: str) -> Any:
     async with client.stream("GET", url, follow_redirects=True, timeout=30.0) as res:
         res.raise_for_status()
@@ -110,6 +127,17 @@ async def fetch(client: httpx.AsyncClient, url: str) -> Any:
             body += chunk
             if len(body) > MAX_BYTES:
                 raise CatalogError("The online catalog is too large.")
+    async with client.stream("GET", _checksum_url(url), follow_redirects=True, timeout=30.0) as sha_res:
+        sha_res.raise_for_status()
+        sha_body = bytearray()
+        async for chunk in sha_res.aiter_bytes():
+            sha_body += chunk
+            if len(sha_body) > MAX_SHA_BYTES:
+                raise CatalogError("The online catalog checksum is invalid.")
+    expected = _parse_sha256(sha_body.decode("utf-8", errors="replace"))
+    got = hashlib.sha256(body).hexdigest()
+    if not hmac.compare_digest(got, expected):
+        raise CatalogError("The online catalog failed its integrity check.")
     return json.loads(body)
 
 

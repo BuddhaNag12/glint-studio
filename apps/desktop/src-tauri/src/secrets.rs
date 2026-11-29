@@ -15,6 +15,8 @@ use crate::runtime::{self, HostInfo, Runtime};
 const SERVICE: &str = "dev.glintstudio.app";
 const HOST: &str = "host"; // the host's process name in runtime.rs
 const HOST_KEY_ENTRY: &str = "glint-host-api-key"; // not a provider id, so list_providers never shows it
+const HF_TOKEN_ENTRY: &str = "glint-hf-token";
+const HF_TOKEN_ENV: &str = "HF_TOKEN";
 
 #[derive(Debug, Deserialize)]
 struct ProvidersFile {
@@ -83,7 +85,48 @@ pub fn host_env(paths: &Paths, resources: &Path, taken: &[(String, String)]) -> 
     let providers = providers(paths, resources).unwrap_or_default();
     let mut env = vec![("PROVIDERS_FILE".to_string(), paths.providers_file().to_string_lossy().into_owned())];
     env.extend(key_env(&providers, taken, |id| entry(id).ok()?.get_password().ok()));
+    if let Some(pair) = hf_token_env(taken, entry(HF_TOKEN_ENTRY).ok().and_then(|e| e.get_password().ok())) {
+        env.push(pair);
+    }
     env
+}
+
+fn hf_token_env(taken: &[(String, String)], token: Option<String>) -> Option<(String, String)> {
+    let token = token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())?;
+    if taken.iter().any(|(k, _)| k == HF_TOKEN_ENV) {
+        return None;
+    }
+    Some((HF_TOKEN_ENV.to_string(), token))
+}
+
+#[tauri::command]
+pub async fn hf_token_status() -> Result<bool, String> {
+    match entry(HF_TOKEN_ENTRY)?.get_password() {
+        Ok(t) => Ok(!t.trim().is_empty()),
+        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(e) => Err(format!("Couldn't read the keychain: {e}")),
+    }
+}
+
+#[tauri::command]
+pub async fn set_hf_token(app: AppHandle, state: State<'_, Runtime>, token: String) -> Result<HostInfo, String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("Paste a token first.".into());
+    }
+    entry(HF_TOKEN_ENTRY)?
+        .set_password(token)
+        .map_err(|e| format!("Couldn't save the token in the keychain: {e}"))?;
+    restart_host(app, state).await
+}
+
+#[tauri::command]
+pub async fn delete_hf_token(app: AppHandle, state: State<'_, Runtime>) -> Result<HostInfo, String> {
+    match entry(HF_TOKEN_ENTRY)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => {}
+        Err(e) => return Err(format!("Couldn't remove the token from the keychain: {e}")),
+    }
+    restart_host(app, state).await
 }
 
 /// (env var, key) for every provider with a stored key. Skips env names the host already uses
@@ -169,7 +212,7 @@ pub async fn rotate_host_key(app: AppHandle, state: State<'_, Runtime>) -> Resul
 /// Removes the host key and every provider key, for Erase. A keychain can't be listed, so the ids come
 /// from the user's providers.json and the shipped list.
 pub fn erase_keys(paths: &Paths, resources: &Path) {
-    let mut ids = vec![HOST_KEY_ENTRY.to_string()];
+    let mut ids = vec![HOST_KEY_ENTRY.to_string(), HF_TOKEN_ENTRY.to_string()];
     for file in [paths.providers_file(), resources.join("host").join("providers.example.json")] {
         ids.extend(read_providers(&file).unwrap_or_default().into_iter().map(|p| p.id));
     }
@@ -211,6 +254,17 @@ mod tests {
         let taken = [("API_KEY".to_string(), "host".to_string())];
         let env = key_env(&providers, &taken, |id| (id != "nokey").then(|| format!("sk-{id}")));
         assert_eq!(env, [("OPENAI_API_KEY".to_string(), "sk-openai".to_string())]);
+    }
+
+    #[test]
+    fn hf_token_env_sets_only_when_present_and_untaken() {
+        assert_eq!(hf_token_env(&[], None), None);
+        assert_eq!(hf_token_env(&[], Some("  ".into())), None);
+        assert_eq!(
+            hf_token_env(&[], Some(" hf_abc ".into())),
+            Some(("HF_TOKEN".into(), "hf_abc".into()))
+        );
+        assert_eq!(hf_token_env(&[("HF_TOKEN".into(), "x".into())], Some("hf_abc".into())), None);
     }
 
     #[test]

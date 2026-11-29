@@ -41,6 +41,8 @@ from app.bench import router as bench_router
 from app.catalog import ID_PATTERN, CatalogModel, load_catalog, resolve_params, with_user_settings
 from app.catalog_refresh import CatalogRefresh
 from app.catalog_refresh import router as catalog_router
+from app.chats import Chats
+from app.chats import router as chats_router
 from app.comfy_templates import ComfyTemplates
 from app.comfy_client import ComfyClient, ComfyImageOutput, infer_mime_and_ext
 from app.config import Settings
@@ -55,6 +57,7 @@ from app.history import router as history_router
 from app.engine_server import ENGINE_NOT_INSTALLED, idle_minutes
 from app.engine_server import router as engine_server_router
 from app.errors import ApiError, api_error_handler
+from app.hf_search import UserModels
 from app.jobs import Job, JobQueue
 from app.keys import Keys
 from app.local_models import Downloads, load_hardware
@@ -177,6 +180,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         timeout = httpx.Timeout(resolved_settings.request_timeout_seconds, connect=10.0)
         async with httpx.AsyncClient(timeout=timeout) as http_client:
             app.state.settings = resolved_settings
+            app.state.http_client = http_client
             remote_providers, remote_models = load_remote_providers(
                 resolved_settings.providers_file, set(models), http_client
             )
@@ -185,6 +189,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.catalog = CatalogRefresh(
                 resolved_settings.catalog_url, resolved_settings.engine_file, app.state.models, http_client
             )
+            app.state.user_models = UserModels(resolved_settings.engine_file, app.state.models)
             # ComfyUI's own text-to-image templates, read once ComfyUI answers (Discover → More from ComfyUI).
             app.state.templates = ComfyTemplates(
                 resolved_settings.comfyui_http_url, resolved_settings.engine_file, app.state.models, http_client
@@ -219,6 +224,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.stats = Stats(resolved_settings.stats_db, resolved_settings.engine_file)
             stats_db = resolved_settings.stats_db
             app.state.history = History(stats_db.parent / "history" if stats_db else None)
+            app.state.chats = Chats(
+                stats_db.parent / "chats.db" if stats_db else None,
+                stats_db.parent / "chats" if stats_db else None,
+            )
             engine_file = resolved_settings.engine_file
             app.state.engine = Engine(
                 app.state.providers["comfyui"],
@@ -234,6 +243,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 app.state.stats.record(job)
                 if get_setting(engine_file, "record_usage", True) is not False:  # the same privacy switch as usage
                     app.state.history.record(job)
+                app.state.chats.record_job(job)
                 app.state.engine.finished(job)
 
             app.state.jobs = JobQueue(
@@ -248,7 +258,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # Downloads get their own client: no overall timeout on a 20 GB file.
             async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=10.0)) as download_client:
                 app.state.downloads = Downloads(
-                    download_client, resolved_settings.models_dir or Path("models"), engine_file=resolved_settings.engine_file
+                    download_client,
+                    resolved_settings.models_dir or Path("models"),
+                    engine_file=resolved_settings.engine_file,
+                    hf_token=resolved_settings.hf_token,
                 )
                 watcher = asyncio.create_task(app.state.engine.watch())
                 online = app.state.catalog.enabled()  # the template scan looks up file sizes on Hugging Face
@@ -266,6 +279,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if getattr(app.state, "bench", None):
                         app.state.bench.cancel()
                     await app.state.jobs.shutdown()
+                    app.state.chats.db.close()
                     app.state.stats.db.close()
 
     app = FastAPI(
@@ -293,6 +307,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(bench_router)
     app.include_router(mcp_router)
     app.include_router(history_router)
+    app.include_router(chats_router)
     app.include_router(net_settings_router)
     app.include_router(catalog_router)
 
@@ -300,7 +315,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-API-Key"],
         expose_headers=[
             "Content-Disposition",
