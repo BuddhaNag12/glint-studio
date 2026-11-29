@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from app.comfy_client import (
     ComfyConnectionError,
     ComfyExecutionError,
     ComfyTimeoutError,
+    NodeFn,
     PreviewFn,
     ProgressFn,
 )
@@ -58,7 +60,11 @@ class ComfyUIProvider:
             raise ApiError("engine_down", str(exc)) from exc
 
     async def generate(
-        self, request: ProviderRequest, on_progress: ProgressFn | None = None, on_preview: PreviewFn | None = None
+        self,
+        request: ProviderRequest,
+        on_progress: ProgressFn | None = None,
+        on_preview: PreviewFn | None = None,
+        on_node: NodeFn | None = None,
     ) -> ProviderResult:
         p = request.params
         # model_construct: the composed prompt may pass GenerateRequest's 4000-char cap, and the
@@ -82,7 +88,7 @@ class ComfyUIProvider:
             variant = runnable_variant(self.hardware(), request.model, self.roots())
             if variant:
                 use_model_files(workflow, [f.dest for f in variant.files])
-            return await self.run_workflow(workflow, mapping, fields, on_progress, on_preview)
+            return await self.run_workflow(workflow, mapping, fields, on_progress, on_preview, on_node)
         except (WorkflowNotFoundError, WorkflowValidationError) as exc:
             raise ApiError("workflow_failed", f"{request.model.name}: {exc}") from exc
 
@@ -93,18 +99,24 @@ class ComfyUIProvider:
         fields: GenerateRequest,
         on_progress: ProgressFn | None = None,
         on_preview: PreviewFn | None = None,
+        on_node: NodeFn | None = None,
     ) -> ProviderResult:
         """Fill and run any API-format workflow. Raises WorkflowValidationError when the mapping
         doesn't fit the workflow, so callers running a user's own workflow can report it as such."""
         payload, seed = prepare_workflow(workflow, mapping, fields)
         try:
-            prompt_id, images = await self.client.generate_images(
-                payload,
-                output_node_id=mapping.output_node_id,
-                timeout_seconds=self.timeout_seconds,
-                on_progress=on_progress,
-                on_preview=on_preview,
-            )
+            kwargs: dict[str, Any] = {
+                "output_node_id": mapping.output_node_id,
+                "timeout_seconds": self.timeout_seconds,
+                "on_progress": on_progress,
+                "on_preview": on_preview,
+            }
+            sig = inspect.signature(self.client.generate_images)
+            if "on_node" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                kwargs["on_node"] = on_node
+            prompt_id, images = await self.client.generate_images(payload, **kwargs)
         except ComfyTimeoutError as exc:
             raise ApiError("timeout", str(exc)) from exc
         except ComfyConnectionError as exc:

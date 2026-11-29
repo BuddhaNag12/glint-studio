@@ -7,6 +7,7 @@ GPU. Results go to bench.json beside engine.json, and tune the speed labels on t
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import math
 import os
@@ -230,13 +231,18 @@ class Bench:
         marks: list[tuple[float, float]] = []
         peak: list[int] = []
 
-        async def go(on_progress, on_preview):
+        async def go(on_progress, on_preview, on_node):
             def progress(value: float) -> None:
                 marks.append((time.monotonic(), value))
                 on_progress(value)
 
             poller = asyncio.create_task(self._poll_vram(peak))
             try:
+                sig = inspect.signature(self.provider.generate)
+                if "on_node" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    return await self.provider.generate(request, progress, None, on_node)
                 return await self.provider.generate(request, progress, None)
             finally:
                 poller.cancel()

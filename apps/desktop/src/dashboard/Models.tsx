@@ -1,8 +1,10 @@
+import { GitBranch } from "@phosphor-icons/react";
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
-import { api, gb, Hardware } from "./api";
+import { api, gb, Hardware, JobEvent, onJobEvents } from "./api";
 import { imageOf } from "./History";
 import { Alert, Fit, FitGauge, FitLabel, Icon, IconName, Modal, PageHeader, Progress, Tabs, useConfirm } from "./ui";
 import WorkflowImportModal from "./WorkflowImportModal";
+import { WorkflowModal } from "./WorkflowGraph";
 
 // Each shipped model's sample preview (src/dashboard/models/<id>.jpg).
 const MODEL_PREVIEWS = import.meta.glob("./models/*.jpg", { eager: true, query: "?url", import: "default" }) as Record<string, string>;
@@ -103,6 +105,8 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
   const [unlock, setUnlock] = useState<string[]>([]);
   const [hfTokenSet, setHfTokenSet] = useState<boolean>(false);
   const [editing, setEditing] = useState<LocalModel | null>(null);
+  const [workflowModel, setWorkflowModel] = useState<LocalModel | null>(null);
+  const [activeJobs, setActiveJobs] = useState<Record<string, JobEvent>>({});
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [importing, setImporting] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
@@ -128,6 +132,19 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
     refresh();
     window.addEventListener("focus", refresh); // models found after the page opened (ComfyUI's templates, online catalog)
     return () => window.removeEventListener("focus", refresh);
+  }, []);
+  useEffect(() => {
+    return onJobEvents((e) => {
+      setActiveJobs((prev) => {
+        if (e.event === "done" || e.event === "failed" || e.event === "cancelled") {
+          if (!(e.model in prev)) return prev;
+          const next = { ...prev };
+          delete next[e.model];
+          return next;
+        }
+        return { ...prev, [e.model]: e };
+      });
+    });
   }, []);
   useEffect(() => {
     if (!busy) return;
@@ -171,6 +188,7 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
     act,
     speed: speed.get(m.id),
     onSettings: () => setEditing(m),
+    onWorkflow: () => setWorkflowModel(m),
     onDelete: () => remove(m),
     onRemoveEntry: m.user_added && !m.installed ? () => removeEntry(m) : undefined,
     onPreview: setPreview,
@@ -312,6 +330,14 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
       {tab === "discover" && <CatalogLine onAdded={refresh} />}
       {tab === "installed" && <ComfyFolders onFolders={refresh} />}
       {editing && <ModelSettings model={editing} onClose={() => setEditing(null)} />}
+      {workflowModel && (
+        <WorkflowModal
+          modelId={workflowModel.id}
+          modelName={workflowModel.name}
+          activeJob={activeJobs[workflowModel.id] ?? null}
+          onClose={() => setWorkflowModel(null)}
+        />
+      )}
       {preview && <PreviewModal preview={preview} onClose={() => setPreview(null)} />}
       {importing && (
         <WorkflowImportModal
@@ -384,6 +410,7 @@ type RowProps = {
   act: (id: string, method: "POST" | "DELETE") => void;
   speed: number | undefined; // speedLevels(); none for a model that won't run
   onSettings: () => void;
+  onWorkflow: () => void;
   onDelete: () => void;
   onRemoveEntry?: () => void;
   onPreview: (p: PreviewState) => void;
@@ -502,7 +529,7 @@ function ModelPreview({ m, first, onPreview }: { m: LocalModel; first: boolean; 
 }
 
 /** A lively model card: visual output preview, capabilities, fit gauge, and actions. */
-function ModelCard({ m, first, budget, busy, hfTokenSet, act, speed, onSettings, onDelete, onRemoveEntry, onPreview }: RowProps & { first: boolean }) {
+function ModelCard({ m, first, budget, busy, hfTokenSet, act, speed, onSettings, onWorkflow, onDelete, onRemoveEntry, onPreview }: RowProps & { first: boolean }) {
   const dl = m.download;
   const off = m.fit === "wont_fit" && !m.installed;
   return (
@@ -530,7 +557,7 @@ function ModelCard({ m, first, budget, busy, hfTokenSet, act, speed, onSettings,
             {m.installed ? (m.imported_workflow ? "Uses ComfyUI files" : `${gb(m.bytes)} on disk`) : `${gb(m.bytes)} download`}
           </span>
           <div className="model-actions">
-            <ModelActions m={m} busy={busy} act={act} onSettings={onSettings} onDelete={onDelete} onRemoveEntry={onRemoveEntry} />
+            <ModelActions m={m} busy={busy} act={act} onSettings={onSettings} onWorkflow={onWorkflow} onDelete={onDelete} onRemoveEntry={onRemoveEntry} />
           </div>
         </div>
       </div>
@@ -635,8 +662,20 @@ function FitBlock({ m, budget, speed }: { m: LocalModel; budget: number; speed: 
   );
 }
 
-function ModelActions({ m, busy, act, onSettings, onDelete, onRemoveEntry }: Omit<RowProps, "budget" | "speed" | "hfTokenSet" | "onPreview">) {
+function ModelActions({ m, busy, act, onSettings, onWorkflow, onDelete, onRemoveEntry }: Omit<RowProps, "budget" | "speed" | "hfTokenSet" | "onPreview">) {
   const dl = m.download;
+  const workflowBtn = (
+    <button
+      type="button"
+      className="ghost small workflow-trigger-btn"
+      onClick={onWorkflow}
+      aria-label={`${m.name} workflow`}
+      title="Inspect workflow graph"
+    >
+      <GitBranch size={15} weight="duotone" className="icon-svg" aria-hidden="true" />
+      Workflow
+    </button>
+  );
   return m.installed ? (
     <>
       <span className="status quiet">
@@ -644,6 +683,7 @@ function ModelActions({ m, busy, act, onSettings, onDelete, onRemoveEntry }: Omi
         Installed
       </span>
       <span className="divider" aria-hidden />
+      {workflowBtn}
       <button className="icon" onClick={onSettings} aria-label={`${m.name} settings`} title="Settings">
         <Icon name="sliders" size={16} />
       </button>
@@ -652,14 +692,18 @@ function ModelActions({ m, busy, act, onSettings, onDelete, onRemoveEntry }: Omi
       </button>
     </>
   ) : dl?.status === "downloading" ? (
-    <span className="status quiet num">
-      {dl.total ? Math.round((dl.done / dl.total) * 100) : 0}%
-      <button className="icon" aria-label={`Cancel ${m.name} download`} title="Cancel" onClick={() => act(m.id, "DELETE")}>
-        <Icon name="x" />
-      </button>
-    </span>
+    <>
+      {workflowBtn}
+      <span className="status quiet num">
+        {dl.total ? Math.round((dl.done / dl.total) * 100) : 0}%
+        <button className="icon" aria-label={`Cancel ${m.name} download`} title="Cancel" onClick={() => act(m.id, "DELETE")}>
+          <Icon name="x" />
+        </button>
+      </span>
+    </>
   ) : (
     <>
+      {workflowBtn}
       <button className="small" onClick={() => act(m.id, "POST")} disabled={busy || m.fit === "wont_fit"}>
         <Icon name="download" size={16} />
         {dl?.status === "failed" || dl?.status === "cancelled" ? "Resume" : "Download"}

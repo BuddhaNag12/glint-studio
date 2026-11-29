@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import json
 import logging
 import re
@@ -83,6 +84,7 @@ from app.workflow import (
     load_workflow_bundle,
 )
 from app.workflow_import import UserWorkflows, workflow_import_router
+from app.workflow_graph import workflow_graph_router
 
 logger = logging.getLogger(__name__)
 IMAGE_FILENAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*\.(png|jpg|jpeg|webp)$")
@@ -318,6 +320,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(net_settings_router)
     app.include_router(catalog_router)
     app.include_router(workflow_import_router)
+    app.include_router(workflow_graph_router)
 
     app.add_middleware(
         CORSMiddleware,
@@ -441,8 +444,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise ApiError("provider_down", f"No '{job.model.provider}' provider is set up.")
         key = _check_key(request, cloud=job.model.cloud, n=job.params.n)
         jobs: JobQueue = request.app.state.jobs
+        def _run_generate(on_progress, on_preview, on_node):
+            sig = inspect.signature(provider.generate)
+            if "on_node" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                return provider.generate(job, on_progress, on_preview, on_node)
+            return provider.generate(job, on_progress, on_preview)
+
         return jobs.submit(
-            lambda on_progress, on_preview: provider.generate(job, on_progress, on_preview),
+            _run_generate,
             model=job.model.id,
             prompt=user_prompt,
             response_format=response_format,
@@ -632,7 +643,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 workflow_template, mapping = load_workflow_bundle(cfg.workflows_dir, body.workflow)
                 key = _check_key(request, cloud=False, n=1)
                 job = jobs.submit(
-                    lambda on_progress, on_preview: comfy.run_workflow(workflow_template, mapping, body, on_progress, on_preview),
+                    lambda on_progress, on_preview, on_node: comfy.run_workflow(
+                        workflow_template, mapping, body, on_progress, on_preview, on_node
+                    ),
                     model=body.workflow,
                     prompt=body.prompt,
                     response_format="legacy",
