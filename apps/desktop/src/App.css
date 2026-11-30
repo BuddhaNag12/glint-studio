@@ -55,6 +55,7 @@
 }
 :root[data-vt-dir="to-light"]::view-transition-new(root) {
   z-index: 9999;
+  clip-path: circle(0px at var(--vt-x, 50%) var(--vt-y, 50%));
 }
 :root[data-vt-dir="to-dark"]::view-transition-old(root) {
   z-index: 9999;

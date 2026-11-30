@@ -72,6 +72,8 @@ function saveAppearance(t: Theme, r: boolean, origin?: { x: number; y: number })
   if (origin && typeof startVt === "function" && prevEffective !== nextEffective) {
     const html = document.documentElement;
     html.dataset.vtDir = toDark ? "to-dark" : "to-light";
+    html.style.setProperty("--vt-x", `${origin.x}px`);
+    html.style.setProperty("--vt-y", `${origin.y}px`);
     try {
       const vt = startVt.call(document, () => {
         flushSync(commit);
@@ -99,10 +101,14 @@ function saveAppearance(t: Theme, r: boolean, origin?: { x: number; y: number })
         .catch(() => {});
       vt.finished.finally(() => {
         delete html.dataset.vtDir;
+        html.style.removeProperty("--vt-x");
+        html.style.removeProperty("--vt-y");
       });
       return;
     } catch {
       delete html.dataset.vtDir;
+      html.style.removeProperty("--vt-x");
+      html.style.removeProperty("--vt-y");
       /* fall back to CSS cross-fade */
     }
   }
