@@ -1,5 +1,6 @@
 import { Moon, Sun } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 import { SettingRow, SettingsSection } from "../ui";
 
 // Per viewer, in this browser only. Storage can throw (private mode, blocked site data), so every access is guarded.
@@ -46,7 +47,11 @@ export function applyAppearance(theme = storedTheme(), readable = read(READABLE)
 
 let themeSwitchTimer: number | undefined;
 
-function saveAppearance(t: Theme, r: boolean) {
+function saveAppearance(t: Theme, r: boolean, origin?: { x: number; y: number }) {
+  const prevEffective = effectiveTheme(storedTheme());
+  const nextEffective = effectiveTheme(t);
+  const toDark = prevEffective === "light" && nextEffective === "dark";
+
   const commit = () => {
     write(THEME, t === "auto" ? null : t);
     write(READABLE, r ? "1" : null);
@@ -60,17 +65,58 @@ function saveAppearance(t: Theme, r: boolean) {
     return;
   }
 
+  const startVt = (document as Document & {
+    startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> };
+  }).startViewTransition;
+
+  if (origin && typeof startVt === "function" && prevEffective !== nextEffective) {
+    const html = document.documentElement;
+    html.dataset.vtDir = toDark ? "to-dark" : "to-light";
+    try {
+      const vt = startVt.call(document, () => {
+        flushSync(commit);
+      });
+      const maxR = Math.hypot(
+        Math.max(origin.x, window.innerWidth - origin.x),
+        Math.max(origin.y, window.innerHeight - origin.y),
+      );
+      vt.ready
+        .then(() => {
+          // Symmetric ease-in-out sweep: Dark -> Light blooms outward; Light -> Dark contracts back into the toggle.
+          const clipPath = toDark
+            ? [`circle(${maxR}px at ${origin.x}px ${origin.y}px)`, `circle(0px at ${origin.x}px ${origin.y}px)`]
+            : [`circle(0px at ${origin.x}px ${origin.y}px)`, `circle(${maxR}px at ${origin.x}px ${origin.y}px)`];
+          document.documentElement.animate(
+            { clipPath },
+            {
+              duration: 620,
+              easing: "cubic-bezier(0.65, 0, 0.35, 1)",
+              fill: "forwards",
+              pseudoElement: toDark ? "::view-transition-old(root)" : "::view-transition-new(root)",
+            },
+          );
+        })
+        .catch(() => {});
+      vt.finished.finally(() => {
+        delete html.dataset.vtDir;
+      });
+      return;
+    } catch {
+      delete html.dataset.vtDir;
+      /* fall back to CSS cross-fade */
+    }
+  }
+
   const html = document.documentElement;
   html.classList.add("theme-switching");
   window.clearTimeout(themeSwitchTimer);
-  // Ensure the transition class is active for this frame before changing data-theme so all surfaces animate together.
   requestAnimationFrame(() => {
     commit();
     themeSwitchTimer = window.setTimeout(() => html.classList.remove("theme-switching"), 520);
   });
 }
 
-function useSyncedTheme(): [Theme, (next: Theme) => void] {
+function useSyncedTheme(): [Theme, (next: Theme, origin?: { x: number; y: number }) => void] {
   const [theme, setTheme] = useState(storedTheme);
   useEffect(() => {
     const sync = () => setTheme(storedTheme());
@@ -86,8 +132,8 @@ function useSyncedTheme(): [Theme, (next: Theme) => void] {
   }, []);
   return [
     theme,
-    (next: Theme) => {
-      saveAppearance(next, read(READABLE) === "1");
+    (next: Theme, origin?: { x: number; y: number }) => {
+      saveAppearance(next, read(READABLE) === "1", origin);
     },
   ];
 }
@@ -95,7 +141,6 @@ function useSyncedTheme(): [Theme, (next: Theme) => void] {
 /** Quick light/dark toggle for the dashboard and phone top bars; syncs with Settings -> Appearance. */
 export function ThemeToggle({ compact }: { compact?: boolean }) {
   const [theme, setTheme] = useSyncedTheme();
-  const [pulsing, setPulsing] = useState(false);
   const [, setSystemTick] = useState(0);
   useEffect(() => {
     if (theme !== "auto" || typeof matchMedia !== "function") return;
@@ -117,14 +162,11 @@ export function ThemeToggle({ compact }: { compact?: boolean }) {
       aria-label={label}
       aria-pressed={isDark}
       data-mode={active}
-      data-pulse={pulsing ? "on" : undefined}
       title={label}
-      onClick={() => {
-        setPulsing(false);
-        requestAnimationFrame(() => setPulsing(true));
-        setTheme(next);
+      onClick={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        setTheme(next, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
       }}
-      onAnimationEnd={() => setPulsing(false)}
     >
       <span className="theme-toggle-ico" aria-hidden="true">
         <Sun size={16} weight="duotone" className="icon-svg theme-ico-sun" />
