@@ -9,11 +9,21 @@
 }
 .topbar-end { display: flex; align-items: center; gap: 8px; justify-self: end; }
 .theme-toggle {
+  position: relative;
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-height: 40px; padding: 0 13px; border-radius: 999px;
   background: var(--surface-1); border: 1px solid var(--hairline); box-shadow: var(--shadow-card);
   color: var(--text-1); font-size: 13px; line-height: 18px; font-weight: 500; cursor: pointer;
   transition: background-color 140ms var(--ease), border-color 140ms var(--ease), transform 140ms var(--ease);
+}
+.theme-toggle::after {
+  content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none; opacity: 0;
+  border: 2px solid var(--accent);
+}
+.theme-toggle[data-pulse="on"]::after { animation: theme-halo 480ms cubic-bezier(0.4, 0, 0.2, 1); }
+@keyframes theme-halo {
+  0% { opacity: 0.65; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.38); }
 }
 .theme-toggle:hover { background: var(--surface-2); border-color: var(--hairline-strong); transform: translateY(-1px); }
 .theme-toggle:active { transform: scale(0.95); }
@@ -21,7 +31,7 @@
 .theme-toggle-ico { position: relative; display: inline-grid; place-items: center; width: 16px; height: 16px; }
 .theme-toggle-ico > .icon-svg {
   position: absolute; inset: 0;
-  transition: transform 500ms var(--ease), opacity 400ms var(--ease);
+  transition: transform 480ms cubic-bezier(0.4, 0, 0.2, 1), opacity 360ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 .theme-toggle[data-mode="light"] .theme-ico-sun { opacity: 1; transform: rotate(0deg) scale(1); }
 .theme-toggle[data-mode="light"] .theme-ico-moon { opacity: 0; transform: rotate(-60deg) scale(0.5); }

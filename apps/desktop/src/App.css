@@ -41,32 +41,18 @@
   -webkit-font-smoothing: antialiased;
 }
 
-/* Smooth cross-fade & View Transitions reveal when switching Light <-> Dark modes. */
+/* Smooth synchronized cross-fade across all surfaces, text, borders, and icons when switching themes. */
 :root.theme-switching,
 :root.theme-switching *,
 :root.theme-switching *::before,
 :root.theme-switching *::after {
   transition:
-    background-color 650ms var(--ease),
-    color 550ms var(--ease),
-    border-color 600ms var(--ease),
-    box-shadow 650ms var(--ease),
-    fill 550ms var(--ease),
-    stroke 550ms var(--ease) !important;
-}
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation: none;
-  mix-blend-mode: normal;
-}
-:root[data-vt-dir="to-light"]::view-transition-new(root) {
-  z-index: 9999;
-}
-:root[data-vt-dir="to-dark"]::view-transition-old(root) {
-  z-index: 9999;
-}
-:root[data-vt-dir="to-dark"]::view-transition-new(root) {
-  z-index: 1;
+    background-color 480ms cubic-bezier(0.4, 0, 0.2, 1),
+    color 480ms cubic-bezier(0.4, 0, 0.2, 1),
+    border-color 480ms cubic-bezier(0.4, 0, 0.2, 1),
+    box-shadow 480ms cubic-bezier(0.4, 0, 0.2, 1),
+    fill 480ms cubic-bezier(0.4, 0, 0.2, 1),
+    stroke 480ms cubic-bezier(0.4, 0, 0.2, 1) !important;
 }
 @media (prefers-reduced-motion: reduce) {
   :root.theme-switching,

@@ -46,11 +46,7 @@ export function applyAppearance(theme = storedTheme(), readable = read(READABLE)
 
 let themeSwitchTimer: number | undefined;
 
-function saveAppearance(t: Theme, r: boolean, origin?: { x: number; y: number }) {
-  const prevEffective = effectiveTheme(storedTheme());
-  const nextEffective = effectiveTheme(t);
-  const toDark = prevEffective === "light" && nextEffective === "dark";
-
+function saveAppearance(t: Theme, r: boolean) {
   const commit = () => {
     write(THEME, t === "auto" ? null : t);
     write(READABLE, r ? "1" : null);
@@ -64,54 +60,17 @@ function saveAppearance(t: Theme, r: boolean, origin?: { x: number; y: number })
     return;
   }
 
-  const startVt = (document as Document & {
-    startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> };
-  }).startViewTransition;
-
-  if (origin && typeof startVt === "function" && prevEffective !== nextEffective) {
-    const html = document.documentElement;
-    html.dataset.vtDir = toDark ? "to-dark" : "to-light";
-    try {
-      const vt = startVt.call(document, commit);
-      const maxR = Math.hypot(
-        Math.max(origin.x, window.innerWidth - origin.x),
-        Math.max(origin.y, window.innerHeight - origin.y),
-      );
-      vt.ready
-        .then(() => {
-          // Dark -> Light expands new light layer outward; Light -> Dark contracts old light layer back into the toggle.
-          const clipPath = toDark
-            ? [`circle(${maxR}px at ${origin.x}px ${origin.y}px)`, `circle(0px at ${origin.x}px ${origin.y}px)`]
-            : [`circle(0px at ${origin.x}px ${origin.y}px)`, `circle(${maxR}px at ${origin.x}px ${origin.y}px)`];
-          document.documentElement.animate(
-            { clipPath },
-            {
-              duration: 760,
-              easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-              fill: "forwards",
-              pseudoElement: toDark ? "::view-transition-old(root)" : "::view-transition-new(root)",
-            },
-          );
-        })
-        .catch(() => {});
-      vt.finished.finally(() => {
-        delete html.dataset.vtDir;
-      });
-      return;
-    } catch {
-      delete html.dataset.vtDir;
-      /* fall back to CSS cross-fade */
-    }
-  }
-
   const html = document.documentElement;
   html.classList.add("theme-switching");
   window.clearTimeout(themeSwitchTimer);
-  commit();
-  themeSwitchTimer = window.setTimeout(() => html.classList.remove("theme-switching"), 700);
+  // Ensure the transition class is active for this frame before changing data-theme so all surfaces animate together.
+  requestAnimationFrame(() => {
+    commit();
+    themeSwitchTimer = window.setTimeout(() => html.classList.remove("theme-switching"), 520);
+  });
 }
 
-function useSyncedTheme(): [Theme, (next: Theme, origin?: { x: number; y: number }) => void] {
+function useSyncedTheme(): [Theme, (next: Theme) => void] {
   const [theme, setTheme] = useState(storedTheme);
   useEffect(() => {
     const sync = () => setTheme(storedTheme());
@@ -127,9 +86,8 @@ function useSyncedTheme(): [Theme, (next: Theme, origin?: { x: number; y: number
   }, []);
   return [
     theme,
-    (next: Theme, origin?: { x: number; y: number }) => {
-      setTheme(next);
-      saveAppearance(next, read(READABLE) === "1", origin);
+    (next: Theme) => {
+      saveAppearance(next, read(READABLE) === "1");
     },
   ];
 }
@@ -137,6 +95,7 @@ function useSyncedTheme(): [Theme, (next: Theme, origin?: { x: number; y: number
 /** Quick light/dark toggle for the dashboard and phone top bars; syncs with Settings -> Appearance. */
 export function ThemeToggle({ compact }: { compact?: boolean }) {
   const [theme, setTheme] = useSyncedTheme();
+  const [pulsing, setPulsing] = useState(false);
   const [, setSystemTick] = useState(0);
   useEffect(() => {
     if (theme !== "auto" || typeof matchMedia !== "function") return;
@@ -158,11 +117,14 @@ export function ThemeToggle({ compact }: { compact?: boolean }) {
       aria-label={label}
       aria-pressed={isDark}
       data-mode={active}
+      data-pulse={pulsing ? "on" : undefined}
       title={label}
-      onClick={(e) => {
-        const rect = e.currentTarget.getBoundingClientRect();
-        setTheme(next, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+      onClick={() => {
+        setPulsing(false);
+        requestAnimationFrame(() => setPulsing(true));
+        setTheme(next);
       }}
+      onAnimationEnd={() => setPulsing(false)}
     >
       <span className="theme-toggle-ico" aria-hidden="true">
         <Sun size={16} weight="duotone" className="icon-svg theme-ico-sun" />
