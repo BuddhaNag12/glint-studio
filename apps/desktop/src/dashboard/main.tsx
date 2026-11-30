@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
 import "../App.css";
 import "./dashboard.css";
@@ -12,7 +12,7 @@ import Connect from "./Connect";
 import Logs from "./Logs";
 import Bench from "./Bench";
 import Settings from "./Settings";
-import { applyAppearance } from "./settings/Appearance";
+import { applyAppearance, ThemeToggle } from "./settings/Appearance";
 
 applyAppearance(); // before the first render, so a forced theme never flashes the system one
 
@@ -38,6 +38,7 @@ const MENUS: Partial<Record<Page, [string, string, IconName][]>> = {
     ["keys", "Keys", "key"],
     ["apps", "Apps", "sparkles"],
     ["try", "Try it", "terminal"],
+    ["reference", "API Reference", "box"],
   ],
   settings: [
     ["engine", "Engine", "cpu"],
@@ -79,6 +80,30 @@ function Dashboard() {
   const [system, setSystem] = useState<System | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [{ page, sub }, setRoute] = useState(fromHash);
+  const navRef = useRef<HTMLUListElement>(null);
+  const [pill, setPill] = useState<{ x: number; w: number; animate: boolean }>({ x: 0, w: 0, animate: false });
+
+  useLayoutEffect(() => {
+    const ul = navRef.current;
+    if (!ul) return;
+    const measure = (animate: boolean) => {
+      const active = ul.querySelector<HTMLElement>('.nav-item > a[aria-current="page"]');
+      if (!active) return;
+      const item = active.parentElement;
+      const x = (item?.offsetLeft ?? 0) + active.offsetLeft;
+      const w = active.offsetWidth;
+      setPill((prev) => ({ x, w, animate: animate && prev.w > 0 }));
+    };
+    measure(true);
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => measure(false)) : null;
+    ro?.observe(ul);
+    const onResize = () => measure(false);
+    addEventListener("resize", onResize);
+    return () => {
+      ro?.disconnect();
+      removeEventListener("resize", onResize);
+    };
+  }, [page]);
 
   useEffect(() => {
     connect().then(setConn, (e) => setError(String(e.message ?? e)));
@@ -103,7 +128,7 @@ function Dashboard() {
 
   // A section link scrolls once the section has rendered; Connect draws some only after its first fetch.
   useEffect(() => {
-    if (!conn || !sub || page === "models") return;
+    if (!conn || !sub || page === "models" || (page === "connect" && sub === "reference")) return;
     let raf = 0;
     let tries = 0;
     const go = () => {
@@ -127,7 +152,12 @@ function Dashboard() {
             </span>
           </a>
           <nav aria-label="Main">
-            <ul className="nav">
+            <ul className="nav" ref={navRef}>
+              <li
+                className={pill.animate ? "nav-pill anim" : "nav-pill"}
+                aria-hidden="true"
+                style={{ transform: `translateX(${pill.x}px)`, width: `${pill.w}px`, opacity: pill.w ? 1 : 0 }}
+              />
               {(Object.keys(PAGES) as Page[]).map((p) => (
                 <li key={p} className="nav-item">
                   <a href={`#${p}`} aria-current={p === page ? "page" : undefined} aria-label={PAGES[p][0]} title={PAGES[p][0]}>
@@ -152,7 +182,10 @@ function Dashboard() {
               ))}
             </ul>
           </nav>
-          <EngineStatus system={system} />
+          <div className="topbar-end">
+            <ThemeToggle />
+            <EngineStatus system={system} />
+          </div>
         </div>
       </header>
       <main className="main">
@@ -161,7 +194,7 @@ function Dashboard() {
           {conn && page === "dashboard" && <Status system={system} />}
           {conn && page === "generate" && <Generate />}
           {conn && page === "models" && <Models tab={sub === "installed" ? "installed" : "discover"} />}
-          {conn && page === "connect" && <Connect conn={conn} />}
+          {conn && page === "connect" && <Connect conn={conn} tab={sub === "reference" ? "reference" : "setup"} />}
           {conn && page === "bench" && <Bench />}
           {conn && page === "logs" && <Logs />}
           {conn && page === "settings" && <Settings sub={sub} system={system} />}

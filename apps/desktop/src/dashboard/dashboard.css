@@ -7,7 +7,27 @@
   max-width: 1536px; margin: 0 auto; padding: 12px 48px; display: grid; align-items: center; gap: 16px;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
 }
-.topbar .engine { justify-self: end; }
+.topbar-end { display: flex; align-items: center; gap: 8px; justify-self: end; }
+.theme-toggle {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 40px; padding: 0 13px; border-radius: 999px;
+  background: var(--surface-1); border: 1px solid var(--hairline); box-shadow: var(--shadow-card);
+  color: var(--text-1); font-size: 13px; line-height: 18px; font-weight: 500; cursor: pointer;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease), transform 140ms var(--ease);
+}
+.theme-toggle:hover { background: var(--surface-2); border-color: var(--hairline-strong); transform: translateY(-1px); }
+.theme-toggle:active { transform: scale(0.95); }
+.theme-toggle.compact { min-height: 36px; width: 36px; padding: 0; }
+.theme-toggle-ico { position: relative; display: inline-grid; place-items: center; width: 16px; height: 16px; }
+.theme-toggle-ico > .icon-svg {
+  position: absolute; inset: 0;
+  transition: transform 480ms cubic-bezier(0.4, 0, 0.2, 1), opacity 360ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+.theme-toggle[data-mode="light"] .theme-ico-sun { opacity: 1; transform: rotate(0deg) scale(1); }
+.theme-toggle[data-mode="light"] .theme-ico-moon { opacity: 0; transform: rotate(-60deg) scale(0.5); }
+.theme-toggle[data-mode="dark"] .theme-ico-sun { opacity: 0; transform: rotate(60deg) scale(0.5); }
+.theme-toggle[data-mode="dark"] .theme-ico-moon { opacity: 1; transform: rotate(0deg) scale(1); }
+.theme-toggle:hover .theme-toggle-ico { transform: rotate(-12deg) scale(1.08); transition: transform 180ms var(--ease); }
 .brand { display: flex; align-items: center; gap: 10px; white-space: nowrap; font-size: 15px; line-height: 20px; font-weight: 650; letter-spacing: -0.01em; color: var(--text-1); text-decoration: none; }
 .brand .mark { width: 36px; height: 36px; box-shadow: var(--shadow-press); }
 .brand > span:last-child { display: flex; flex-direction: column; }
@@ -23,16 +43,24 @@
 .engine.quiet .dot { background: var(--text-3); }
 /* The page nav: a white pill holding pill links; the open page is an ink pill, like a selected segment. */
 .nav {
+  position: relative;
   list-style: none; margin: 0; padding: 5px; display: flex; gap: 2px; background: var(--surface-1); border: 1px solid var(--hairline);
   border-radius: 999px; box-shadow: var(--shadow-card);
 }
-.nav-item { position: relative; }
+.nav-pill {
+  position: absolute; top: 5px; bottom: 5px; left: 0; z-index: 0; pointer-events: none;
+  border-radius: 999px; background: var(--text-1); box-shadow: var(--shadow-press);
+}
+.nav-pill.anim {
+  transition: transform 320ms var(--ease), width 320ms var(--ease), opacity 160ms var(--ease);
+}
+.nav-item { position: relative; z-index: 1; }
 .nav-item > a {
   display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 16px; border-radius: 999px; color: var(--text-2); text-decoration: none;
-  font-size: 14px; line-height: 20px; font-weight: 500; white-space: nowrap; transition: color 140ms var(--ease), background-color 140ms var(--ease), box-shadow 140ms var(--ease);
+  font-size: 14px; line-height: 20px; font-weight: 500; white-space: nowrap; transition: color 200ms var(--ease), background-color 140ms var(--ease);
 }
-.nav-item > a:hover { color: var(--text-1); background: var(--surface-2); }
-.nav-item > a[aria-current="page"] { background: var(--text-1); color: var(--surface-1); font-weight: 600; box-shadow: var(--shadow-press); }
+.nav-item > a:not([aria-current="page"]):hover { color: var(--text-1); background: var(--surface-2); }
+.nav-item > a[aria-current="page"] { background: transparent; color: var(--surface-1); font-weight: 600; }
 .nav-menu {
   position: absolute; top: 100%; left: 50%; z-index: 1; padding-top: 8px; /* the padding bridges the gap, so the menu stays open */
   transform: translate(-50%, -4px); opacity: 0; visibility: hidden;
@@ -76,7 +104,8 @@
 }
 @media (max-width: 519px) {
   .nav-item > a, .nav-item > a:not([aria-current="page"]) { padding: 6px 0; min-height: 40px; }
-  .nav-label { display: none; }
+  .nav-label, .theme-toggle-label { display: none; }
+  .theme-toggle { width: 40px; padding: 0; }
 }
 
 .page-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
@@ -554,6 +583,7 @@ label.good-for-card:has(input:checked) .count { background: var(--accent); color
   position: sticky; top: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 12px;
   min-height: 56px; padding: 12px 16px; background: var(--surface-0); border-bottom: 1px solid var(--hairline);
 }
+.phone-bar-end { display: flex; align-items: center; gap: 10px; }
 .phone-bar .brand { font-size: 17px; line-height: 24px; }
 .phone-bar .mark { width: 24px; height: 24px; }
 .phone-main { padding: 16px; display: flex; flex-direction: column; gap: 20px; }
@@ -786,8 +816,8 @@ button.chat-open[aria-current="true"] { background: var(--accent-bg); }
 @media (prefers-reduced-motion: reduce) {
   .shot.forming, .shimmer, .drawer.open .style-tile, .card.model-card, .card-dl-fill, .card-dl-fill::after { animation: none; }
   .shimmer, .card-dl-fill::after { display: none; }
-  .drawer, .pill .chev, .card.model-card, .model-preview img, .model-preview-emblem, label.good-for-card, .card-act, .card-act .icon-svg, .card-act[data-tip]::after, .card-dl-fill { transition: none; }
-  .card.model-card:hover, .card.model-card:hover .model-preview img, .card.model-card:hover .model-preview-emblem, label.good-for-card:hover, .card-act:hover:not(:disabled), .card-act:hover:not(:disabled) .icon-svg { transform: none; }
+  .drawer, .pill .chev, .nav-pill.anim, .card.model-card, .model-preview img, .model-preview-emblem, label.good-for-card, .card-act, .card-act .icon-svg, .card-act[data-tip]::after, .card-dl-fill, .theme-toggle, .theme-toggle .icon-svg { transition: none; }
+  .card.model-card:hover, .card.model-card:hover .model-preview img, .card.model-card:hover .model-preview-emblem, label.good-for-card:hover, .card-act:hover:not(:disabled), .card-act:hover:not(:disabled) .icon-svg, .theme-toggle:hover, .theme-toggle:hover .icon-svg { transform: none; }
   .shot.done img, dialog.sheet[open] { animation: none; }
   .shot .preview, .forming-track > span { transition: none; }
 }
