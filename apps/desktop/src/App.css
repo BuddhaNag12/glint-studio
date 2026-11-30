@@ -9,24 +9,25 @@
 
 :root {
   color-scheme: light dark;
-  --surface-0: #eef0f3;
-  --surface-1: #ffffff;
-  --surface-2: #f3f4f6;
-  --surface-3: #e5e7eb;
-  --hairline: rgba(15, 23, 42, 0.07);
-  --hairline-strong: rgba(15, 23, 42, 0.13);
+  /* Crisp white canvas stepping progressively darker on nested surfaces: light -> less light -> less less light. */
+  --surface-0: #ffffff;
+  --surface-1: #f4f6f9;
+  --surface-2: #eaeef4;
+  --surface-3: #dfe4ec;
+  --hairline: rgba(15, 23, 42, 0.08);
+  --hairline-strong: rgba(15, 23, 42, 0.14);
   --text-1: #14151a;
-  --text-2: #50535c;
-  --text-3: #6b6e78;
+  --text-2: #4a4f5a;
+  --text-3: #686e7a;
   --accent: #2563eb;
   --on-accent: #ffffff;
   --accent-text: #1d4ed8;
   --accent-bg: #e8f0fe;
   --bad: #c4302b;
   --bad-bg: #fdeeec;
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px rgba(15, 23, 42, 0.06);
-  --shadow-float: 0 2px 6px rgba(15, 23, 42, 0.06), 0 16px 40px rgba(15, 23, 42, 0.12);
-  --shadow-press: 0 1px 2px rgba(15, 23, 42, 0.12);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px rgba(15, 23, 42, 0.05);
+  --shadow-float: 0 2px 6px rgba(15, 23, 42, 0.06), 0 16px 40px rgba(15, 23, 42, 0.11);
+  --shadow-press: 0 1px 2px rgba(15, 23, 42, 0.11);
   --scrim: rgba(15, 23, 42, 0.32);
   --r-sm: 10px;
   --r-md: 16px;
@@ -38,6 +39,61 @@
   color: var(--text-1);
   background: var(--surface-0);
   -webkit-font-smoothing: antialiased;
+}
+
+/* View Transitions circular reveal (Dark -> Light expands out; Light -> Dark contracts in).
+   Freeze element CSS transitions while snapshots capture so cards, topbar, and icons never desync. */
+:root[data-vt-dir] *,
+:root[data-vt-dir] *::before,
+:root[data-vt-dir] *::after {
+  transition: none !important;
+}
+@keyframes vt-reveal-light {
+  from { clip-path: circle(0px at var(--vt-x, 50%) var(--vt-y, 50%)); }
+  to { clip-path: circle(var(--vt-r, 150vmax) at var(--vt-x, 50%) var(--vt-y, 50%)); }
+}
+@keyframes vt-hide-light {
+  from { clip-path: circle(var(--vt-r, 150vmax) at var(--vt-x, 50%) var(--vt-y, 50%)); }
+  to { clip-path: circle(0px at var(--vt-x, 50%) var(--vt-y, 50%)); }
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+:root[data-vt-dir="to-light"]::view-transition-new(root) {
+  z-index: 9999;
+  animation: vt-reveal-light 620ms cubic-bezier(0.65, 0, 0.35, 1) both;
+}
+:root[data-vt-dir="to-dark"]::view-transition-old(root) {
+  z-index: 9999;
+  animation: vt-hide-light 620ms cubic-bezier(0.65, 0, 0.35, 1) both;
+}
+:root[data-vt-dir="to-dark"]::view-transition-new(root) {
+  z-index: 1;
+  animation: none;
+}
+
+/* Fallback cross-fade when View Transitions API is unavailable (e.g., Settings radio buttons). */
+:root.theme-switching,
+:root.theme-switching *,
+:root.theme-switching *::before,
+:root.theme-switching *::after {
+  transition:
+    background-color 480ms cubic-bezier(0.65, 0, 0.35, 1),
+    color 480ms cubic-bezier(0.65, 0, 0.35, 1),
+    border-color 480ms cubic-bezier(0.65, 0, 0.35, 1),
+    box-shadow 480ms cubic-bezier(0.65, 0, 0.35, 1),
+    fill 480ms cubic-bezier(0.65, 0, 0.35, 1),
+    stroke 480ms cubic-bezier(0.65, 0, 0.35, 1) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.theme-switching,
+  :root.theme-switching *,
+  :root.theme-switching *::before,
+  :root.theme-switching *::after {
+    transition: none !important;
+  }
 }
 /* The dashboard's Appearance setting can force a theme with data-theme on <html>; without it, follow the OS.
    Dark is a soft graphite, not black, so cards and their shadows still read. */
@@ -179,6 +235,8 @@ label.chip:has(input:focus-visible) { outline: 2px solid var(--accent); outline-
   background: var(--surface-1); border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: 24px;
   display: flex; flex-direction: column; gap: 16px; min-width: 0; box-shadow: var(--shadow-card);
 }
+.card .card { background: var(--surface-2); box-shadow: none; }
+.card .card .card { background: var(--surface-3); box-shadow: none; }
 .card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .card-head > div:not(.segmented):not(.actions) { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; align-items: start; }
