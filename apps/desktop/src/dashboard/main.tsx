@@ -38,6 +38,7 @@ const MENUS: Partial<Record<Page, [string, string, IconName][]>> = {
     ["keys", "Keys", "key"],
     ["apps", "Apps", "sparkles"],
     ["try", "Try it", "terminal"],
+    ["reference", "API Reference", "box"],
   ],
   settings: [
     ["engine", "Engine", "cpu"],
@@ -127,7 +128,7 @@ function Dashboard() {
 
   // A section link scrolls once the section has rendered; Connect draws some only after its first fetch.
   useEffect(() => {
-    if (!conn || !sub || page === "models") return;
+    if (!conn || !sub || page === "models" || (page === "connect" && sub === "reference")) return;
     let raf = 0;
     let tries = 0;
     const go = () => {
@@ -193,7 +194,7 @@ function Dashboard() {
           {conn && page === "dashboard" && <Status system={system} />}
           {conn && page === "generate" && <Generate />}
           {conn && page === "models" && <Models tab={sub === "installed" ? "installed" : "discover"} />}
-          {conn && page === "connect" && <Connect conn={conn} />}
+          {conn && page === "connect" && <Connect conn={conn} tab={sub === "reference" ? "reference" : "setup"} />}
           {conn && page === "bench" && <Bench />}
           {conn && page === "logs" && <Logs />}
           {conn && page === "settings" && <Settings sub={sub} system={system} />}

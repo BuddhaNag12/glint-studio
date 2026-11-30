@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import qrcode from "qrcode-generator";
 import { api, ApiKey, Connection, Network } from "./api";
+import ApiReference from "./ApiReference";
 import Integrations from "./Integrations";
 import { Alert, CopyButton, Icon, Modal, PageHeader, Tabs, useConfirm } from "./ui";
 
@@ -230,7 +231,9 @@ function Address({ conn, net }: { conn: Connection; net: Network | null }) {
 
 const TUNNEL_STATUS = { off: "", downloading: "Downloading the tunnel tool…", starting: "Opening the link…", running: "", failed: "" };
 
-export default function Connect({ conn }: { conn: Connection }) {
+export type ConnectTab = "setup" | "reference";
+
+export default function Connect({ conn, tab = "setup" }: { conn: Connection; tab?: ConnectTab }) {
   const [shown, setShown] = useState(false);
   const [net, setNet] = useState<Network | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -254,8 +257,23 @@ export default function Connect({ conn }: { conn: Connection }) {
 
   return (
     <>
-      <PageHeader title="API" lead="Glint Studio speaks the OpenAI images API, so most apps only need the address and the key" />
+      <PageHeader title="API" lead="Connect apps with your address and key, or browse every REST & WebSocket endpoint and payload">
+        <Tabs
+          label="API view"
+          value={tab}
+          onChange={(v) => (location.hash = v === "reference" ? "connect/reference" : "connect")}
+          options={[
+            ["setup", "Connection & Keys"],
+            ["reference", "API Reference"],
+          ]}
+        />
+      </PageHeader>
       {error && <Alert>{error}</Alert>}
+
+      {tab === "reference" ? (
+        <ApiReference conn={conn} url={url} shown={shown} onToggleShown={() => setShown((v) => !v)} dots={dots} />
+      ) : (
+        <>
 
       <section className="card" aria-labelledby="this-computer">
         <h2 id="this-computer">On this computer</h2>
@@ -337,6 +355,8 @@ export default function Connect({ conn }: { conn: Connection }) {
       />
       <Integrations url={url} />
       <TryIt url={url} apiKey={conn.api_key} shown={shown} dots={dots} />
+        </>
+      )}
     </>
   );
 }

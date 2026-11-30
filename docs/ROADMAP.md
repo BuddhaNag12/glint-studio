@@ -337,7 +337,7 @@ Each phase ends with a working milestone, and each can ship on its own.
 - **Providers page:** add a provider, paste a key (keychain), "Test key", pick its models; add a remote ComfyUI or any OpenAI-compatible endpoint; add custom model IDs.
 - Dedicated adapters, one at a time: Replicate, fal.ai, Stability AI, Black Forest Labs, Google.
 - Separate cloud queue, provider cancel where supported, the `provider_*` error codes in the UI.
-- **Workflow import:** load a ComfyUI API-format workflow, confirm the auto-mapping, use it as a model.
+- **Workflow import** (done 2026-11-30, `v0.3.0`): `host/app/workflow_import.py`, `WorkflowImportModal.tsx` load ComfyUI API-format workflow JSON, run shared `inspect_workflow` auto-mapping, validate nodes/inputs, save into `workflows/` and `user-workflows/`, and run/view/delete them as models.
 - Settings: defaults, output folder and filename pattern, idle timeout, theme, Export all / Import.
   - Done (2026-11-17): a dashboard Settings page (`#settings/<section>`) with a section nav and Engine, Downloads, Security, Usage and Appearance cards, each marked "Live" or "Restart needed" with Reset to default. Appearance: Auto, Light or Dark theme and Enhanced readability, kept per browser.
 - Milestone: a user with no GPU adds an OpenAI-compatible key and a Replicate key, generates with the Cartoon style on both, and a wrong key shows "Provider rejected your key", not a login error.
@@ -366,7 +366,9 @@ The catalog started with one model, Z-Image Turbo, so Discover recommended the s
   - **HF token:** stored in the OS keychain (`secrets.rs`, `glint-hf-token`), managed in Settings → Downloads inside the app, passed as `HF_TOKEN` to the host, sent only to Hugging Face URLs in `Downloads`, and surfaced as `hf_token_set` / "Needs HF token" without leaking the token.
   - **Catalog refresh sha256 check:** `.github/workflows/catalog.yml` publishes `catalog.json.sha256` alongside `catalog.json`, and `catalog_refresh.py` verifies the sha256 digest before parsing or replacing the cache.
   - **Find models in the app (`hf_search.py`, `Models.tsx`):** Models → Discover searches Hugging Face across supported single-checkpoint workflow families (`sdxl`, `sd15`, `sd15-lcm`, `flux-schnell`, `flux-dev`), shows size and license, saves picked models into `<app data>/user-models/` with exact HF tree sizes/hashes, and points unknown families to Workflow Import.
-- Still to do: run `flux-schnell`, `flux-dev`, and `qwen-image` on real hardware, add GGUF / `nvfp4` variants (with `ComfyUI-GGUF` pinned in `runtime.rs` for GGUF), and complete the milestone below.
+- Done (2026-11-30, `v0.3.0`):
+  - **GGUF support (`runtime.rs`, `workflow.py`, `catalog/models/`):** pinned `city96/ComfyUI-GGUF` in `runtime.rs` (`custom_nodes/ComfyUI-GGUF` + `requirements.txt`), added automatic `UNETLoader`/`UnetLoaderGGUF` and `CLIPLoader`/`CLIPLoaderGGUF` loader switching in `use_model_files()`, and added verified `gguf-q4` variants on `z-image-turbo` (5 GB min VRAM) and `qwen-image` (18 GB min VRAM).
+- Still to do: run `flux-schnell`, `flux-dev`, `qwen-image`, and `gguf-q4` variants on real hardware, add `nvfp4` variants, extend `from_template.py` beyond 9/59 templates, and complete the milestone below.
 - **More catalog models:** two or three families from the starting tiers above:
   - a small one for CPU-only and under-6 GB machines (SDXL-Turbo or SD1.5-LCM): done, DreamShaper 8 LCM
   - Flux schnell fp8 for 12–16 GB: in the catalog, still to run on real hardware
@@ -380,11 +382,12 @@ The catalog started with one model, Z-Image Turbo, so Discover recommended the s
 - Milestone: Discover's "Best for this computer" names a different model on an 8 GB GPU, a 24 GB GPU and a 16 GB Mac, and each one makes an image. A model added to a release shows up in an installed app without updating the app. An SDXL fine-tune found by search downloads and generates.
 
 **Phase 5c – Chat, motion and the menu-bar menu (about 1–2 weeks)**
-- Done (2026-11-30):
+- Done (2026-11-30, `v0.3.0`):
   - **Chat history (`host/app/chats.py`, `Generate.tsx`):** chats and turns are stored in host SQLite (`chats.db` next to `stats.db`) with one-time migration from browser IndexedDB, shared with `/m`, and support New chat, rename, delete, and search.
-  - **Model picker in the chat (`Generate.tsx`):** model selector in the composer showing fit (`great fit`, `slow`, `won't fit`), `in memory`, and `cloud` marks, remembering the chat's model and noting when a local model will load on the next image.
-  - **Generation animation & motion (`Generate.tsx`, `dashboard.css`):** `.shot.forming` renders a drifting aurora gradient in the chosen style's colors (with reduced motion keeping the static gradient without sheen), on top of the existing 240 ms page transitions (`rise`).
-- Still to do: **Workflow view** (read-only 2D graph lighting up from ComfyUI `executing` events), and checking the menu-bar menu on Windows and Linux.
+  - **Model picker in the chat (`Generate.tsx`):** model selector in the composer showing fit (`great fit`, `slow`, `won't fit`), `in memory`, and `cloud` marks (filtered to installed/available models via `GET /api/v1/models` `available`), remembering the chat's model and noting when a local model will load on the next image.
+  - **Generation animation & motion (`Generate.tsx`, `dashboard.css`):** `.shot.forming` renders a drifting aurora gradient in the chosen style's colors (with reduced motion keeping the static gradient without sheen), on top of the existing 240 ms page transitions (`rise`), plus full-card download fill animations and compact icon-first model cards in `Models.tsx`.
+  - **Workflow view (`WorkflowGraph.tsx`, `workflow_graph.py`, `comfy_client.py`, `jobs.py`):** read-only 2D DAG view opened from model cards on Models showing left-to-right nodes, Bezier links, highlighted host-mapped inputs/output node, pan/zoom controls, and live active-node highlighting over `/api/v1/events` (`on_node` / `current_node`).
+- Still to do: check the menu-bar menu (`tray.rs`) and linked-folder detection on Windows and Linux.
 - **Workflow view:** a read-only 2D graph of the ComfyUI workflow behind a model (nodes as boxes, links as curves, laid out left to right), with the nodes the host fills in (prompt, size, seed, steps) highlighted and labelled. During a job the running node lights up from ComfyUI's `executing` events. Opened from a model on the Models page.
 - **Menu-bar menu** (done 2026-11-17, `tray.rs`, laid out like oMLX's; still to check on Windows and Linux): every item goes straight to a place, in groups:
   - Server: running (port 7788), in green text (orange when ComfyUI stopped, red when Settings must repair it; macOS only, other systems show plain text). Clicking opens Connect, where the address has copy buttons.
@@ -425,11 +428,21 @@ The catalog started with one model, Z-Image Turbo, so Discover recommended the s
 - License notices: the app is GPL-3.0; the model licenses are shown in the catalog, and provider terms are linked on the Providers page.
 - Done 2026-11-16: release builds. Pushing a tag like `v0.1.0` runs `.github/workflows/release.yml`, which builds macOS (Apple Silicon and Intel), Windows and Linux installers into a draft GitHub release. The tag must match the version in `tauri.conf.json`. The builds aren't signed yet, and the release notes say how to open them.
 
+**Phase 8 – API Reference Explorer & Local Video Generation**
+- **API Reference & Payload Explorer (in-app REST docs page):**
+  - A dedicated API Reference page (or tab under **API** / **Connect**) listing every REST, WebSocket, and MCP endpoint used by chat generation and client integrations (`POST /v1/images/generations`, `POST /api/v1/jobs`, `GET/DELETE /api/v1/jobs/{id}`, `WS /api/v1/events` subprotocol auth, `POST /api/v1/generate`, `GET /api/v1/models`, `GET /api/v1/styles`, `GET/POST /api/v1/chats`, workflow/asset endpoints, and `POST /mcp`).
+  - Displays exact endpoint paths, HTTP methods, auth headers, full JSON request & response payload structures, field constraints (from catalog limits), and the unified `{error:{code,message}}` error codes table.
+  - Interactive / live-prefilled examples (`curl`, Python, JavaScript/TypeScript) bound to the user's selected host address, installed models, styles, and masked/copyable API key—and covers both image and video generation payload formats cleanly.
+- **Local Video Generation & Discovery:**
+  - **Video catalog & system-fit recommendations:** extend the catalog schema and recommender (`local_models.py`) to support local text-to-video and image-to-video models (e.g., LTX-Video, Wan, HunyuanVideo), evaluating VRAM, system RAM, and free disk so Discover recommends compatible video models (`Runs great`, `Runs slow`, `Won't fit`) alongside images.
+  - **Engine & API support:** ComfyUI video workflows and output handling (MP4 / WebM / animated outputs), video job clamping (`fps`, `frames` / `duration`, optional init/reference frame), and video generation endpoints/payload formats (`POST /api/v1/jobs`, `POST /v1/videos/generations` or unified job schema) documented directly in the API Reference page.
+- **Unified Image & Video Chat UI (`Generate`):**
+  - Upgrade the chat workspace and composer to handle both **image and video generation** seamlessly (media-aware model selection, video-specific controls like duration/fps and first-frame image upload for image-to-video, live progress & frame previews while generating, and inline video playback + save/reuse settings in chat turns, history sidebar, and `/m`).
+
 **Later:**
 - LoRAs, img2img/inpaint, batch.
 - stable-diffusion.cpp as a lightweight local engine behind the same provider interface (no Python or PyTorch needed).
 - Multi-GPU, then several machines in one queue, freeing VRAM when jobs share a card.
-- Video, and turning a finished still into a video.
 
 ## Verification
 - **Host:** `pytest` covers the ported 23 tests plus new ones:
