@@ -86,7 +86,7 @@ function saveAppearance(t: Theme, r: boolean, origin?: { x: number; y: number })
           document.documentElement.animate(
             { clipPath },
             {
-              duration: 440,
+              duration: 760,
               easing: "cubic-bezier(0.22, 1, 0.36, 1)",
               fill: "forwards",
               pseudoElement: toDark ? "::view-transition-old(root)" : "::view-transition-new(root)",
@@ -108,7 +108,7 @@ function saveAppearance(t: Theme, r: boolean, origin?: { x: number; y: number })
   html.classList.add("theme-switching");
   window.clearTimeout(themeSwitchTimer);
   commit();
-  themeSwitchTimer = window.setTimeout(() => html.classList.remove("theme-switching"), 360);
+  themeSwitchTimer = window.setTimeout(() => html.classList.remove("theme-switching"), 700);
 }
 
 function useSyncedTheme(): [Theme, (next: Theme, origin?: { x: number; y: number }) => void] {

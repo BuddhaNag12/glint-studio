@@ -21,7 +21,7 @@
 .theme-toggle-ico { position: relative; display: inline-grid; place-items: center; width: 16px; height: 16px; }
 .theme-toggle-ico > .icon-svg {
   position: absolute; inset: 0;
-  transition: transform 280ms var(--ease), opacity 220ms var(--ease);
+  transition: transform 500ms var(--ease), opacity 400ms var(--ease);
 }
 .theme-toggle[data-mode="light"] .theme-ico-sun { opacity: 1; transform: rotate(0deg) scale(1); }
 .theme-toggle[data-mode="light"] .theme-ico-moon { opacity: 0; transform: rotate(-60deg) scale(0.5); }

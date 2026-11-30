@@ -47,12 +47,12 @@
 :root.theme-switching *::before,
 :root.theme-switching *::after {
   transition:
-    background-color 320ms var(--ease),
-    color 260ms var(--ease),
-    border-color 280ms var(--ease),
-    box-shadow 320ms var(--ease),
-    fill 260ms var(--ease),
-    stroke 260ms var(--ease) !important;
+    background-color 650ms var(--ease),
+    color 550ms var(--ease),
+    border-color 600ms var(--ease),
+    box-shadow 650ms var(--ease),
+    fill 550ms var(--ease),
+    stroke 550ms var(--ease) !important;
 }
 ::view-transition-old(root),
 ::view-transition-new(root) {
