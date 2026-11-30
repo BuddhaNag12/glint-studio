@@ -23,16 +23,24 @@
 .engine.quiet .dot { background: var(--text-3); }
 /* The page nav: a white pill holding pill links; the open page is an ink pill, like a selected segment. */
 .nav {
+  position: relative;
   list-style: none; margin: 0; padding: 5px; display: flex; gap: 2px; background: var(--surface-1); border: 1px solid var(--hairline);
   border-radius: 999px; box-shadow: var(--shadow-card);
 }
-.nav-item { position: relative; }
+.nav-pill {
+  position: absolute; top: 5px; bottom: 5px; left: 0; z-index: 0; pointer-events: none;
+  border-radius: 999px; background: var(--text-1); box-shadow: var(--shadow-press);
+}
+.nav-pill.anim {
+  transition: transform 320ms var(--ease), width 320ms var(--ease), opacity 160ms var(--ease);
+}
+.nav-item { position: relative; z-index: 1; }
 .nav-item > a {
   display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 16px; border-radius: 999px; color: var(--text-2); text-decoration: none;
-  font-size: 14px; line-height: 20px; font-weight: 500; white-space: nowrap; transition: color 140ms var(--ease), background-color 140ms var(--ease), box-shadow 140ms var(--ease);
+  font-size: 14px; line-height: 20px; font-weight: 500; white-space: nowrap; transition: color 200ms var(--ease), background-color 140ms var(--ease);
 }
-.nav-item > a:hover { color: var(--text-1); background: var(--surface-2); }
-.nav-item > a[aria-current="page"] { background: var(--text-1); color: var(--surface-1); font-weight: 600; box-shadow: var(--shadow-press); }
+.nav-item > a:not([aria-current="page"]):hover { color: var(--text-1); background: var(--surface-2); }
+.nav-item > a[aria-current="page"] { background: transparent; color: var(--surface-1); font-weight: 600; }
 .nav-menu {
   position: absolute; top: 100%; left: 50%; z-index: 1; padding-top: 8px; /* the padding bridges the gap, so the menu stays open */
   transform: translate(-50%, -4px); opacity: 0; visibility: hidden;
@@ -786,7 +794,7 @@ button.chat-open[aria-current="true"] { background: var(--accent-bg); }
 @media (prefers-reduced-motion: reduce) {
   .shot.forming, .shimmer, .drawer.open .style-tile, .card.model-card, .card-dl-fill, .card-dl-fill::after { animation: none; }
   .shimmer, .card-dl-fill::after { display: none; }
-  .drawer, .pill .chev, .card.model-card, .model-preview img, .model-preview-emblem, label.good-for-card, .card-act, .card-act .icon-svg, .card-act[data-tip]::after, .card-dl-fill { transition: none; }
+  .drawer, .pill .chev, .nav-pill.anim, .card.model-card, .model-preview img, .model-preview-emblem, label.good-for-card, .card-act, .card-act .icon-svg, .card-act[data-tip]::after, .card-dl-fill { transition: none; }
   .card.model-card:hover, .card.model-card:hover .model-preview img, .card.model-card:hover .model-preview-emblem, label.good-for-card:hover, .card-act:hover:not(:disabled), .card-act:hover:not(:disabled) .icon-svg { transform: none; }
   .shot.done img, dialog.sheet[open] { animation: none; }
   .shot .preview, .forming-track > span { transition: none; }
