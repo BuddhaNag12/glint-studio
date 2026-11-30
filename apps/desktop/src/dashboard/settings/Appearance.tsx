@@ -46,6 +46,8 @@ export function applyAppearance(theme = storedTheme(), readable = read(READABLE)
 }
 
 let themeSwitchTimer: number | undefined;
+let vtSequence = 0;
+let activeVt: { skipTransition?: () => void } | null = null;
 
 function saveAppearance(t: Theme, r: boolean, origin?: { x: number; y: number }) {
   const prevEffective = effectiveTheme(storedTheme());
@@ -66,49 +68,41 @@ function saveAppearance(t: Theme, r: boolean, origin?: { x: number; y: number })
   }
 
   const startVt = (document as Document & {
-    startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> };
+    startViewTransition?: (cb: () => void) => { finished: Promise<void>; skipTransition?: () => void };
   }).startViewTransition;
 
   if (origin && typeof startVt === "function" && prevEffective !== nextEffective) {
+    activeVt?.skipTransition?.();
+    const seq = ++vtSequence;
     const html = document.documentElement;
+    const maxR = Math.hypot(
+      Math.max(origin.x, window.innerWidth - origin.x),
+      Math.max(origin.y, window.innerHeight - origin.y),
+    );
     html.dataset.vtDir = toDark ? "to-dark" : "to-light";
     html.style.setProperty("--vt-x", `${origin.x}px`);
     html.style.setProperty("--vt-y", `${origin.y}px`);
+    html.style.setProperty("--vt-r", `${maxR}px`);
     try {
       const vt = startVt.call(document, () => {
         flushSync(commit);
       });
-      const maxR = Math.hypot(
-        Math.max(origin.x, window.innerWidth - origin.x),
-        Math.max(origin.y, window.innerHeight - origin.y),
-      );
-      vt.ready
-        .then(() => {
-          // Symmetric ease-in-out sweep: Dark -> Light blooms outward; Light -> Dark contracts back into the toggle.
-          const clipPath = toDark
-            ? [`circle(${maxR}px at ${origin.x}px ${origin.y}px)`, `circle(0px at ${origin.x}px ${origin.y}px)`]
-            : [`circle(0px at ${origin.x}px ${origin.y}px)`, `circle(${maxR}px at ${origin.x}px ${origin.y}px)`];
-          document.documentElement.animate(
-            { clipPath },
-            {
-              duration: 620,
-              easing: "cubic-bezier(0.65, 0, 0.35, 1)",
-              fill: "forwards",
-              pseudoElement: toDark ? "::view-transition-old(root)" : "::view-transition-new(root)",
-            },
-          );
-        })
-        .catch(() => {});
+      activeVt = vt;
       vt.finished.finally(() => {
+        if (seq !== vtSequence) return;
+        activeVt = null;
         delete html.dataset.vtDir;
         html.style.removeProperty("--vt-x");
         html.style.removeProperty("--vt-y");
+        html.style.removeProperty("--vt-r");
       });
       return;
     } catch {
+      activeVt = null;
       delete html.dataset.vtDir;
       html.style.removeProperty("--vt-x");
       html.style.removeProperty("--vt-y");
+      html.style.removeProperty("--vt-r");
       /* fall back to CSS cross-fade */
     }
   }

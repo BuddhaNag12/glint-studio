@@ -48,6 +48,14 @@
 :root[data-vt-dir] *::after {
   transition: none !important;
 }
+@keyframes vt-reveal-light {
+  from { clip-path: circle(0px at var(--vt-x, 50%) var(--vt-y, 50%)); }
+  to { clip-path: circle(var(--vt-r, 150vmax) at var(--vt-x, 50%) var(--vt-y, 50%)); }
+}
+@keyframes vt-hide-light {
+  from { clip-path: circle(var(--vt-r, 150vmax) at var(--vt-x, 50%) var(--vt-y, 50%)); }
+  to { clip-path: circle(0px at var(--vt-x, 50%) var(--vt-y, 50%)); }
+}
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;
@@ -55,13 +63,15 @@
 }
 :root[data-vt-dir="to-light"]::view-transition-new(root) {
   z-index: 9999;
-  clip-path: circle(0px at var(--vt-x, 50%) var(--vt-y, 50%));
+  animation: vt-reveal-light 620ms cubic-bezier(0.65, 0, 0.35, 1) both;
 }
 :root[data-vt-dir="to-dark"]::view-transition-old(root) {
   z-index: 9999;
+  animation: vt-hide-light 620ms cubic-bezier(0.65, 0, 0.35, 1) both;
 }
 :root[data-vt-dir="to-dark"]::view-transition-new(root) {
   z-index: 1;
+  animation: none;
 }
 
 /* Fallback cross-fade when View Transitions API is unavailable (e.g., Settings radio buttons). */
