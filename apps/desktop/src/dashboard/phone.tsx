@@ -4,7 +4,10 @@ import "../App.css";
 import "./dashboard.css";
 import { api, setKey } from "./api";
 import Generate from "./Generate";
+import { applyAppearance, ThemeToggle } from "./settings/Appearance";
 import { Alert, Icon } from "./ui";
+
+applyAppearance();
 
 const STORE = "glint.key";
 const PAIR = "Scan the QR code on Glint Studio's API page (Pair a phone) to use this page.";
@@ -40,12 +43,15 @@ function Phone() {
           <span className="mark" aria-hidden="true" />
           Glint Studio
         </span>
-        {ready && (
-          <span className="status small">
-            <Icon name="check" size={14} />
-            Connected
-          </span>
-        )}
+        <div className="phone-bar-end">
+          {ready && (
+            <span className="status small">
+              <Icon name="check" size={14} />
+              Connected
+            </span>
+          )}
+          <ThemeToggle compact />
+        </div>
       </header>
       <main className="phone-main">
         {error && <Alert>{error}</Alert>}

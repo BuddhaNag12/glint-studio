@@ -12,7 +12,7 @@ import Connect from "./Connect";
 import Logs from "./Logs";
 import Bench from "./Bench";
 import Settings from "./Settings";
-import { applyAppearance } from "./settings/Appearance";
+import { applyAppearance, ThemeToggle } from "./settings/Appearance";
 
 applyAppearance(); // before the first render, so a forced theme never flashes the system one
 
@@ -152,7 +152,10 @@ function Dashboard() {
               ))}
             </ul>
           </nav>
-          <EngineStatus system={system} />
+          <div className="topbar-end">
+            <ThemeToggle />
+            <EngineStatus system={system} />
+          </div>
         </div>
       </header>
       <main className="main">
