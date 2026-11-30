@@ -47,6 +47,10 @@ export function applyAppearance(theme = storedTheme(), readable = read(READABLE)
 let themeSwitchTimer: number | undefined;
 
 function saveAppearance(t: Theme, r: boolean, origin?: { x: number; y: number }) {
+  const prevEffective = effectiveTheme(storedTheme());
+  const nextEffective = effectiveTheme(t);
+  const toDark = prevEffective === "light" && nextEffective === "dark";
+
   const commit = () => {
     write(THEME, t === "auto" ? null : t);
     write(READABLE, r ? "1" : null);
@@ -61,10 +65,12 @@ function saveAppearance(t: Theme, r: boolean, origin?: { x: number; y: number })
   }
 
   const startVt = (document as Document & {
-    startViewTransition?: (cb: () => void) => { ready: Promise<void> };
+    startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> };
   }).startViewTransition;
 
-  if (origin && typeof startVt === "function") {
+  if (origin && typeof startVt === "function" && prevEffective !== nextEffective) {
+    const html = document.documentElement;
+    html.dataset.vtDir = toDark ? "to-dark" : "to-light";
     try {
       const vt = startVt.call(document, commit);
       const maxR = Math.hypot(
@@ -73,14 +79,27 @@ function saveAppearance(t: Theme, r: boolean, origin?: { x: number; y: number })
       );
       vt.ready
         .then(() => {
+          // Dark -> Light expands new light layer outward; Light -> Dark contracts old light layer back into the toggle.
+          const clipPath = toDark
+            ? [`circle(${maxR}px at ${origin.x}px ${origin.y}px)`, `circle(0px at ${origin.x}px ${origin.y}px)`]
+            : [`circle(0px at ${origin.x}px ${origin.y}px)`, `circle(${maxR}px at ${origin.x}px ${origin.y}px)`];
           document.documentElement.animate(
-            { clipPath: [`circle(0px at ${origin.x}px ${origin.y}px)`, `circle(${maxR}px at ${origin.x}px ${origin.y}px)`] },
-            { duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)", pseudoElement: "::view-transition-new(root)" },
+            { clipPath },
+            {
+              duration: 440,
+              easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+              fill: "forwards",
+              pseudoElement: toDark ? "::view-transition-old(root)" : "::view-transition-new(root)",
+            },
           );
         })
         .catch(() => {});
+      vt.finished.finally(() => {
+        delete html.dataset.vtDir;
+      });
       return;
     } catch {
+      delete html.dataset.vtDir;
       /* fall back to CSS cross-fade */
     }
   }
