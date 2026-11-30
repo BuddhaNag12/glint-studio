@@ -44,14 +44,55 @@ export function applyAppearance(theme = storedTheme(), readable = read(READABLE)
   html.classList.toggle("readable", readable);
 }
 
-function saveAppearance(t: Theme, r: boolean) {
-  write(THEME, t === "auto" ? null : t);
-  write(READABLE, r ? "1" : null);
-  applyAppearance(t, r);
-  window.dispatchEvent(new CustomEvent(APPEARANCE_EVENT, { detail: { theme: t, readable: r } }));
+let themeSwitchTimer: number | undefined;
+
+function saveAppearance(t: Theme, r: boolean, origin?: { x: number; y: number }) {
+  const commit = () => {
+    write(THEME, t === "auto" ? null : t);
+    write(READABLE, r ? "1" : null);
+    applyAppearance(t, r);
+    window.dispatchEvent(new CustomEvent(APPEARANCE_EVENT, { detail: { theme: t, readable: r } }));
+  };
+
+  const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (reduced) {
+    commit();
+    return;
+  }
+
+  const startVt = (document as Document & {
+    startViewTransition?: (cb: () => void) => { ready: Promise<void> };
+  }).startViewTransition;
+
+  if (origin && typeof startVt === "function") {
+    try {
+      const vt = startVt.call(document, commit);
+      const maxR = Math.hypot(
+        Math.max(origin.x, window.innerWidth - origin.x),
+        Math.max(origin.y, window.innerHeight - origin.y),
+      );
+      vt.ready
+        .then(() => {
+          document.documentElement.animate(
+            { clipPath: [`circle(0px at ${origin.x}px ${origin.y}px)`, `circle(${maxR}px at ${origin.x}px ${origin.y}px)`] },
+            { duration: 420, easing: "cubic-bezier(0.22, 1, 0.36, 1)", pseudoElement: "::view-transition-new(root)" },
+          );
+        })
+        .catch(() => {});
+      return;
+    } catch {
+      /* fall back to CSS cross-fade */
+    }
+  }
+
+  const html = document.documentElement;
+  html.classList.add("theme-switching");
+  window.clearTimeout(themeSwitchTimer);
+  commit();
+  themeSwitchTimer = window.setTimeout(() => html.classList.remove("theme-switching"), 360);
 }
 
-function useSyncedTheme(): [Theme, (next: Theme) => void] {
+function useSyncedTheme(): [Theme, (next: Theme, origin?: { x: number; y: number }) => void] {
   const [theme, setTheme] = useState(storedTheme);
   useEffect(() => {
     const sync = () => setTheme(storedTheme());
@@ -67,9 +108,9 @@ function useSyncedTheme(): [Theme, (next: Theme) => void] {
   }, []);
   return [
     theme,
-    (next: Theme) => {
+    (next: Theme, origin?: { x: number; y: number }) => {
       setTheme(next);
-      saveAppearance(next, read(READABLE) === "1");
+      saveAppearance(next, read(READABLE) === "1", origin);
     },
   ];
 }
@@ -87,7 +128,8 @@ export function ThemeToggle({ compact }: { compact?: boolean }) {
   }, [theme]);
 
   const active = effectiveTheme(theme);
-  const next: Theme = active === "dark" ? "light" : "dark";
+  const isDark = active === "dark";
+  const next: Theme = isDark ? "light" : "dark";
   const label = next === "light" ? "Switch to Light mode" : "Switch to Dark mode";
 
   return (
@@ -95,16 +137,19 @@ export function ThemeToggle({ compact }: { compact?: boolean }) {
       type="button"
       className={compact ? "theme-toggle compact" : "theme-toggle"}
       aria-label={label}
-      aria-pressed={active === "dark"}
+      aria-pressed={isDark}
+      data-mode={active}
       title={label}
-      onClick={() => setTheme(next)}
+      onClick={(e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        setTheme(next, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+      }}
     >
-      {active === "dark" ? (
-        <Sun size={16} weight="duotone" className="icon-svg" aria-hidden="true" />
-      ) : (
-        <Moon size={16} weight="duotone" className="icon-svg" aria-hidden="true" />
-      )}
-      {!compact && <span className="theme-toggle-label">{active === "dark" ? "Dark" : "Light"}</span>}
+      <span className="theme-toggle-ico" aria-hidden="true">
+        <Sun size={16} weight="duotone" className="icon-svg theme-ico-sun" />
+        <Moon size={16} weight="duotone" className="icon-svg theme-ico-moon" />
+      </span>
+      {!compact && <span className="theme-toggle-label">{isDark ? "Dark" : "Light"}</span>}
     </button>
   );
 }

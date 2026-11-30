@@ -18,8 +18,16 @@
 .theme-toggle:hover { background: var(--surface-2); border-color: var(--hairline-strong); transform: translateY(-1px); }
 .theme-toggle:active { transform: scale(0.95); }
 .theme-toggle.compact { min-height: 36px; width: 36px; padding: 0; }
-.theme-toggle .icon-svg { transition: transform 180ms var(--ease); }
-.theme-toggle:hover .icon-svg { transform: rotate(-12deg) scale(1.06); }
+.theme-toggle-ico { position: relative; display: inline-grid; place-items: center; width: 16px; height: 16px; }
+.theme-toggle-ico > .icon-svg {
+  position: absolute; inset: 0;
+  transition: transform 280ms var(--ease), opacity 220ms var(--ease);
+}
+.theme-toggle[data-mode="light"] .theme-ico-sun { opacity: 1; transform: rotate(0deg) scale(1); }
+.theme-toggle[data-mode="light"] .theme-ico-moon { opacity: 0; transform: rotate(-60deg) scale(0.5); }
+.theme-toggle[data-mode="dark"] .theme-ico-sun { opacity: 0; transform: rotate(60deg) scale(0.5); }
+.theme-toggle[data-mode="dark"] .theme-ico-moon { opacity: 1; transform: rotate(0deg) scale(1); }
+.theme-toggle:hover .theme-toggle-ico { transform: rotate(-12deg) scale(1.08); transition: transform 180ms var(--ease); }
 .brand { display: flex; align-items: center; gap: 10px; white-space: nowrap; font-size: 15px; line-height: 20px; font-weight: 650; letter-spacing: -0.01em; color: var(--text-1); text-decoration: none; }
 .brand .mark { width: 36px; height: 36px; box-shadow: var(--shadow-press); }
 .brand > span:last-child { display: flex; flex-direction: column; }
