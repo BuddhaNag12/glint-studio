@@ -35,7 +35,7 @@ export function Welcome({ onStart }: { onStart: () => void }) {
         <span className="mark big" aria-hidden="true" />
         <h1>Welcome to Glint Studio</h1>
         <p className="lead">
-          Make images with open models on this computer, or with a cloud provider you choose. Other apps can use it too, through one
+          Generate images and videos with open models on this computer, or with a cloud provider you choose. Other apps can use it too, through one
           local address.
         </p>
         <p className="cap">Open source · GPL-3.0 · macOS, Windows and Linux</p>
@@ -53,13 +53,13 @@ export function Welcome({ onStart }: { onStart: () => void }) {
           <Icon name="download" size={20} />
           <span>
             <strong>Install once</strong>
-            Python, the host and, if you want it, the image engine. In a folder of their own, with no admin rights.
+            Python, the host and, if you want it, the local engine. In a folder of their own, with no admin rights.
           </span>
         </li>
         <li>
           <Icon name="sparkles" size={20} />
           <span>
-            <strong>Make images</strong>
+            <strong>Create media</strong>
             Pick a model in the dashboard. Settings stay here, a click away in the menu bar.
           </span>
         </li>
@@ -125,18 +125,18 @@ export default function Onboarding({
     <main className="page">
       <header className="hero">
         <h1>This computer</h1>
-        <p className="lead">A quick look at this computer shows what it can run. Then pick where your images are made.</p>
+        <p className="lead">A quick look at this computer shows what it can run. Then pick where your generations run.</p>
       </header>
 
       {profile && (
         <section className="choices" aria-labelledby="how-title">
-          <h2 id="how-title">How do you want to make images?</h2>
+          <h2 id="how-title">How do you want to generate?</h2>
           {choice(
             "local",
             gpuReady,
             "monitor",
             "On this computer",
-            `Free and private. Installs the image engine (a few GB) and a model that fits.${gpuReady ? "" : " Without a supported GPU this is slow."}`,
+            `Free and private. Installs the local engine (a few GB) and a model that fits.${gpuReady ? "" : " Without a supported GPU this is slow."}`,
           )}
           {choice("cloud", !gpuReady, "globe", "With a cloud provider", "Fast on any computer. Uses your own API key, billed by the provider. Small install.")}
         </section>

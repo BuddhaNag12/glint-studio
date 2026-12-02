@@ -22,6 +22,7 @@ ALIASES = {
     "text_encoders": ["text_encoders", "clip"],
     "vae": ["vae"],
     "loras": ["loras"],
+    "clip_vision": ["clip_vision"],
 }
 EXTRA = ["clip_vision", "controlnet", "embeddings", "upscale_models"]  # linked for users' own workflows
 MODEL_SUFFIXES = {".safetensors", ".ckpt", ".pt", ".pth", ".gguf", ".bin", ".sft"}

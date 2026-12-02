@@ -52,6 +52,9 @@ MIME_MAP: dict[str, tuple[str, str]] = {
     ".webp": ("image/webp", ".webp"),
     ".jpg": ("image/jpeg", ".jpg"),
     ".jpeg": ("image/jpeg", ".jpg"),
+    ".mp4": ("video/mp4", ".mp4"),
+    ".webm": ("video/webm", ".webm"),
+    ".gif": ("image/gif", ".gif"),
 }
 
 
@@ -62,13 +65,19 @@ def infer_mime_and_ext(filename: str) -> tuple[str, str]:
 
 
 def _infer_image_from_bytes(content: bytes) -> tuple[str, str] | None:
-    """Detect supported image MIME type and extension from raw file header bytes."""
+    """Detect supported image or video MIME type and extension from raw file header bytes."""
     if content.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png", ".png"
     if content.startswith(b"\xff\xd8\xff"):
         return "image/jpeg", ".jpg"
     if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
         return "image/webp", ".webp"
+    if content.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif", ".gif"
+    if len(content) >= 12 and content[4:8] == b"ftyp":
+        return "video/mp4", ".mp4"
+    if content.startswith(b"\x1a\x45\xdf\xa3"):
+        return "video/webm", ".webm"
     return None
 
 
@@ -367,33 +376,54 @@ class ComfyClient:
         if not isinstance(outputs, dict) or not outputs:
             raise ComfyExecutionError("ComfyUI completed execution with no outputs.")
 
-        if output_node_id is not None:
-            node_output = outputs.get(output_node_id)
-            if isinstance(node_output, dict):
-                images = node_output.get("images")
-                if isinstance(images, list) and images:
-                    return [img for img in images if isinstance(img, dict)]
-
-        saved_images: list[dict[str, Any]] = []
-        fallback_images: list[dict[str, Any]] = []
-        for node_output in outputs.values():
+        def _node_media(node_output: Any) -> list[dict[str, Any]]:
             if not isinstance(node_output, dict):
-                continue
-            images = node_output.get("images")
-            if not isinstance(images, list):
-                continue
-            for img in images:
-                if not isinstance(img, dict):
-                    continue
-                if img.get("type") == "output":
-                    saved_images.append(img)
-                else:
-                    fallback_images.append(img)
+                return []
+            found: list[dict[str, Any]] = []
+            for key in ("videos", "gifs", "images"):
+                items = node_output.get(key)
+                if isinstance(items, list):
+                    found.extend(item for item in items if isinstance(item, dict))
+            return found
 
-        chosen = saved_images or fallback_images
+        if output_node_id is not None:
+            matched = _node_media(outputs.get(output_node_id))
+            if matched:
+                return matched
+
+        saved_media: list[dict[str, Any]] = []
+        fallback_media: list[dict[str, Any]] = []
+        for node_output in outputs.values():
+            for item in _node_media(node_output):
+                if item.get("type") == "output":
+                    saved_media.append(item)
+                else:
+                    fallback_media.append(item)
+
+        chosen = saved_media or fallback_media
         if not chosen:
-            raise ComfyExecutionError("ComfyUI finished execution but produced no images.")
+            raise ComfyExecutionError("ComfyUI finished execution but produced no outputs.")
         return chosen
+
+    async def upload_image(self, data: bytes, filename: str = "init.png") -> str:
+        """Upload an input image to ComfyUI /upload/image and return its stored name."""
+        mime_type, ext = _infer_image_from_bytes(data) or infer_mime_and_ext(filename)
+        if not filename.lower().endswith(ext):
+            filename = f"{Path(filename).stem or 'init'}{ext}"
+        try:
+            response = await self.http_client.post(
+                f"{self.http_url}/upload/image",
+                files={"image": (filename, data, mime_type)},
+                data={"overwrite": "true"},
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            raise ComfyConnectionError(f"Failed to upload image to ComfyUI: {exc}") from exc
+        name = str(payload.get("name") or "")
+        if not name:
+            raise ComfyExecutionError("ComfyUI upload response did not include 'name'.")
+        return name
 
     async def _download_image(self, descriptor: dict[str, Any]) -> ComfyImageOutput:
         filename = str(descriptor.get("filename") or "")

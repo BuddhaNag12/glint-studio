@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     public_base_url: str = "http://127.0.0.1:8000"
     # The first image after a start also loads the model (about 19 GB for Z-Image Turbo); on Apple Silicon that alone runs past 2 minutes.
     request_timeout_seconds: float = Field(default=600.0, gt=0)
+    video_timeout_seconds: float = Field(default=3600.0, gt=0)
     max_concurrent_jobs: int = Field(default=1, ge=1)
     queue_timeout_seconds: float = Field(default=600.0, gt=0)  # longest wait for a free slot
     output_dir: Path = Path("generated_images")

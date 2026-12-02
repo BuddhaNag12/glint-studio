@@ -71,7 +71,7 @@ export default function Bench() {
     e.preventDefault();
     const ok = await confirm.ask({
       title: "Run the benchmark?",
-      body: "It keeps the GPU busy for a few minutes. Images you ask for meanwhile wait their turn.",
+      body: "It keeps the GPU busy for a few minutes. Generations you ask for meanwhile wait their turn.",
       action: "Run",
     });
     if (!ok || !picked) return;
@@ -92,7 +92,7 @@ export default function Bench() {
   return (
     <>
       {confirm.dialog}
-      <PageHeader title="Bench" lead="How fast each downloaded model makes images on this computer" />
+      <PageHeader title="Bench" lead="How fast each downloaded model runs on this computer" />
       {error && <Alert>{error}</Alert>}
       <section className="card" aria-labelledby="bench-run">
         <h2 id="bench-run">Run a benchmark</h2>

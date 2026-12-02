@@ -15,7 +15,7 @@ const IDLE: [number, string][] = [
 const GUARDS: [MemoryGuard, string, string][] = [
   ["safe", "Safe", "Uses less memory and keeps 2 GB free for other apps. Slower."],
   ["balanced", "Balanced", "ComfyUI's own defaults. Right for most computers."],
-  ["aggressive", "Aggressive", "Keeps models in GPU memory between images. Fastest, needs the most memory."],
+  ["aggressive", "Aggressive", "Keeps models in GPU memory between generations. Fastest, needs the most memory."],
   ["custom", "Custom", "Keep a set amount of memory free for other apps."],
 ];
 
@@ -83,7 +83,7 @@ export default function Engine({ system }: { system: System | null }) {
               ) : state?.status === "failed" ? (
                 `Couldn't load ${name}: ${state.error}`
               ) : (
-                "None. The next image loads one first."
+                "None. The next generation loads one first."
               )}
             </span>
           }
@@ -93,12 +93,12 @@ export default function Engine({ system }: { system: System | null }) {
           </button>
         </SettingRow>
         {preload !== null && (
-          <SettingRow id="engine-preload" label="Load a model when Glint Studio starts" hint="The first image skips the wait. Uses the default model, or the first one installed.">
+          <SettingRow id="engine-preload" label="Load a model when Glint Studio starts" hint="Your first generation skips the wait. Uses the default model, or the first one installed.">
             <input id="engine-preload" type="checkbox" className="switch" role="switch" checked={preload} disabled={busy} onChange={(e) => savePreload(e.target.checked)} />
           </SettingRow>
         )}
         {s && (
-          <SettingRow id="engine-idle" label="Unload the model when idle" hint="Frees memory after this long with no images.">
+          <SettingRow id="engine-idle" label="Unload the model when idle" hint="Frees memory after this long with no generations.">
             <select id="engine-idle" value={s.idle_unload_minutes} disabled={busy} onChange={(e) => save({ idle_unload_minutes: Number(e.target.value) })}>
               {idleOptions.map(([m, label]) => (
                 <option key={m} value={m}>

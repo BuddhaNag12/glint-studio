@@ -78,19 +78,19 @@ export default function Status({ system }: { system: System | null }) {
       {error && <Alert>{error}</Alert>}
       {stats && !stats.recording && (
         <Alert info>
-          Usage recording is off, so new images aren't counted. <a href="#settings">Turn it on in Settings</a>
+          Usage recording is off, so new generations aren't counted. <a href="#settings">Turn it on in Settings</a>
         </Alert>
       )}
       {system && !system.engine.up && (
         <Alert>
-          <strong>The image engine isn't running.</strong>
+          <strong>The generation engine isn't running.</strong>
           {system.engine.error && <span className="muted">{system.engine.error}</span>}
         </Alert>
       )}
 
       <section className="tiles" aria-label="Totals">
         <div className="card tile">
-          <span>Images</span>
+          <span>Generations</span>
           <span className="figure">{t ? t.done : "–"}</span>
           {t && (before ? <Delta now={t.done} then={before.done} days={span} /> : <span className="delta">Since {since}</span>)}
         </div>
@@ -155,13 +155,13 @@ export default function Status({ system }: { system: System | null }) {
           <section className="card span8" aria-labelledby="models-title">
             <h2 id="models-title">Most used models</h2>
             {stats.models.length === 0 ? (
-              <p className="muted">No images yet in this range.</p>
+              <p className="muted">No generations yet in this range.</p>
             ) : (
               <table className="data">
                 <thead>
                   <tr>
                     <th scope="col">Model</th>
-                    <th scope="col" className="n">Images</th>
+                    <th scope="col" className="n">Generations</th>
                     <th scope="col" className="n">Typical time</th>
                     <th scope="col" className="n">Slowest 5%</th>
                   </tr>
@@ -247,7 +247,7 @@ function YearCard({ year }: { year: { from: number; done: number[] } }) {
   return (
     <section className="card heat-card" aria-labelledby="year-title">
       <div className="card-head">
-        <h2 id="year-title">Images in the past year</h2>
+        <h2 id="year-title">Generations in the past year</h2>
       </div>
       <div className="scroll-x" ref={box}>
         <div className="chart year">
@@ -280,14 +280,14 @@ function YearCard({ year }: { year: { from: number; done: number[] } }) {
               transform: `translate(${col < 6 ? "-10%" : col > weeks - 7 ? "-90%" : "-50%"}, ${row < 3 ? "0" : "-100%"})`,
             }}>
               <span>{dayDate(at(hover), { weekday: "short", day: "numeric", month: "short", year: "numeric" })}</span>
-              <span>{days[hover]} image{days[hover] === 1 ? "" : "s"}</span>
+              <span>{days[hover]} generation{days[hover] === 1 ? "" : "s"}</span>
             </div>
           )}
         </div>
       </div>
       <div className="heat-foot">
         <span className="muted">
-          {total} image{total === 1 ? "" : "s"} in the past year
+          {total} generation{total === 1 ? "" : "s"} in the past year
           {total > 0 && ` · most on ${dayDate(at(best), { day: "numeric", month: "short", year: "numeric" })} (${days[best]})`}
         </span>
         <Legend />
@@ -335,7 +335,7 @@ function HeatmapCard({ heat }: { heat: number[][] }) {
   return (
     <section className="card heat-card span8" aria-labelledby="heat-title">
       <div className="card-head">
-        <h2 id="heat-title">When images get made</h2>
+        <h2 id="heat-title">When generations happen</h2>
         <Tabs label="View" value={view} onChange={setView} options={[["chart", "Chart"], ["table", "Table"]]} />
       </div>
       {view === "table" ? (
@@ -390,13 +390,13 @@ function HeatmapCard({ heat }: { heat: number[][] }) {
             {hover && (
               <div className="tooltip" style={{ left: `${((left + hover[1] * step + size / 2) / W) * 100}%`, top: `${((top + hover[0] * step - 4) / H) * 100}%`, transform: "translate(-50%, -100%)" }}>
                 <span>{WEEKDAYS[hover[0]]} {hourLabel(hover[1])}–{hourLabel((hover[1] + 1) % 24)}</span>
-                <span>{tip} image{tip === 1 ? "" : "s"}</span>
+                <span>{tip} generation{tip === 1 ? "" : "s"}</span>
               </div>
             )}
           </div>
           <div className="heat-foot">
             <span className="muted">
-              {total} image{total === 1 ? "" : "s"}
+              {total} generation{total === 1 ? "" : "s"}
               {busiest && ` · busiest ${WEEKDAYS[busiest[0]]} ${hourLabel(busiest[1])}`}
             </span>
             <Legend />
@@ -446,7 +446,7 @@ function ChartCard({ days }: { days: Stats["days"] | null }) {
   return (
     <section className="card span8" aria-labelledby="chart-title">
       <div className="card-head">
-        <h2 id="chart-title">Images per day</h2>
+        <h2 id="chart-title">Generations per day</h2>
         <Tabs label="View" value={view} onChange={setView} options={[["chart", "Chart"], ["table", "Table"]]} />
       </div>
       {!days ? (
@@ -456,7 +456,7 @@ function ChartCard({ days }: { days: Stats["days"] | null }) {
           <thead>
             <tr>
               <th scope="col">Day</th>
-              <th scope="col" className="n">Images</th>
+              <th scope="col" className="n">Generations</th>
               <th scope="col" className="n">Failed</th>
             </tr>
           </thead>
@@ -517,7 +517,7 @@ function Chart({ days, hover, setHover }: { days: Stats["days"]; hover: number |
         <div className="tooltip" style={{ left: `${((left + (hover + 0.5) * slot) / W) * 100}%` }}>
           <span>{dayLabel(days[hover].day, true)}</span>
           <span>
-            <strong>{days[hover].done}</strong> images · {days[hover].failed} failed
+            <strong>{days[hover].done}</strong> generations · {days[hover].failed} failed
           </span>
         </div>
       )}

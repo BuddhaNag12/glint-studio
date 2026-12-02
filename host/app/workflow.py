@@ -41,6 +41,9 @@ class WorkflowMapping(BaseModel):
     cfg: NodeInputTarget | None = None
     width: NodeInputTarget | None = None
     height: NodeInputTarget | None = None
+    frames: NodeInputTarget | None = None
+    fps: NodeInputTarget | None = None
+    init_image: NodeInputTarget | None = None
     output_node_id: str | None = None
 
 
@@ -141,6 +144,7 @@ LOADERS = {
     "UnetLoaderGGUFAdvanced": ("diffusion_models", "unet_name"),
     "CLIPLoader": ("text_encoders", "clip_name"),
     "CLIPLoaderGGUF": ("text_encoders", "clip_name"),
+    "CLIPVisionLoader": ("clip_vision", "clip_name"),
     "VAELoader": ("vae", "vae_name"),
     "CheckpointLoaderSimple": ("checkpoints", "ckpt_name"),
 }
@@ -215,6 +219,9 @@ def prepare_workflow(
         ("cfg", mapping.cfg, request.cfg),
         ("width", mapping.width, request.width),
         ("height", mapping.height, request.height),
+        ("frames", mapping.frames, request.frames),
+        ("fps", mapping.fps, request.fps),
+        ("init_image", mapping.init_image, request.init_image),
     ]
     for field_name, target, value in optional_overrides:
         if value is not None and target is not None:

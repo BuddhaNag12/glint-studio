@@ -19,12 +19,12 @@ const CORE: [StepId, string][] = [
 ];
 const ENGINE: [StepId, string][] = [
   ["torch", "Install PyTorch for your GPU"],
-  ["comfyui", "Install ComfyUI (the image engine)"],
+  ["comfyui", "Install ComfyUI (the local engine)"],
 ];
 // The steps the user sees: each groups the installer's progress rows.
 const groupsFor = (engine: Engine): [string, string, [StepId, string][]][] => [
   ["Glint Studio basics", "Python and the host, in a folder of their own", CORE],
-  ...(engine === "local" ? [["Image engine", "PyTorch and ComfyUI, sized for your GPU", ENGINE] as [string, string, [StepId, string][]]] : []),
+  ...(engine === "local" ? [["Local engine", "PyTorch and ComfyUI, sized for your GPU", ENGINE] as [string, string, [StepId, string][]]] : []),
   ["Start", engine === "local" ? "ComfyUI and the host" : "The host", [["start", engine === "local" ? "Start ComfyUI and the host" : "Start the host"]]],
 ];
 const allPending = () =>

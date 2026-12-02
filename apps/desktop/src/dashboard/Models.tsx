@@ -53,13 +53,26 @@ type LocalModel = {
   download: Download | null;
   description: string;
   categories: Category[];
+  media_type?: "image" | "video";
   requires_hf_token?: boolean;
   user_added?: boolean;
   imported_workflow?: boolean;
   latest_history_id?: string | null;
-  abilities: { steps: number | null; negative: boolean; seed: boolean; custom_size: boolean; max_pixels: number | null };
+  abilities: {
+    steps: number | null;
+    negative: boolean;
+    seed: boolean;
+    custom_size: boolean;
+    max_pixels: number | null;
+    frames?: number | null;
+    fps?: number | null;
+    init_image?: boolean;
+    requires_init_image?: boolean;
+  };
 };
-type Category = "photo" | "art" | "text";
+type Category = "photo" | "art" | "text" | "video";
+type MediaFilter = "all" | "image" | "video";
+const isVideoModel = (m: LocalModel) => m.media_type === "video" || m.categories.includes("video");
 type Memory = { unified: boolean; total_gb: number; models_gb: number; headroom_gb: number; system_gb: number };
 type PreviewState = { model: LocalModel; src: string; source: "sample" | "yours"; prompt?: string; spec?: string };
 
@@ -73,16 +86,23 @@ const TIERS: Section[] = [
 // Templates that come with ComfyUI (host/app/comfy_templates.py), below the app's own models.
 const COMFYUI: Section = ["comfyui", "From ComfyUI's templates", "They run here, but aren't tested in Glint Studio yet", "box"];
 const FILTERS = [
-  ["all", "All", "Every local model", "grid"],
+  ["all", "All", "Every model in this view", "grid"],
   ["photo", "Photo", "Realistic scenes", "camera"],
-  ["art", "Anime & art", "Illustrated & painterly", "palette"],
-  ["text", "Text in images", "Signs & typography", "text"],
+  ["text", "Text", "Signs & typography", "text"],
   ["fast", "Few steps", "Under 8 steps", "bolt"],
+  ["t2v", "Text → Video", "Generate video from a prompt", "film"],
+  ["i2v", "Image → Video", "Animate a starting image", "image"],
 ] as const satisfies readonly (readonly [string, string, string, IconName])[];
 type Filter = (typeof FILTERS)[number][0];
 const FAST_STEPS = 8;
 const fast = (m: LocalModel) => m.abilities.steps !== null && m.abilities.steps <= FAST_STEPS;
-const matches = (m: LocalModel, f: Filter) => f === "all" || (f === "fast" ? fast(m) : m.categories.includes(f));
+const matches = (m: LocalModel, f: Filter) => {
+  if (f === "all") return true;
+  if (f === "fast") return fast(m);
+  if (f === "t2v") return isVideoModel(m) && !m.abilities.init_image;
+  if (f === "i2v") return isVideoModel(m) && !!m.abilities.init_image;
+  return m.categories.includes(f);
+};
 const runsHere = (m: LocalModel) => m.fit !== "wont_fit" || m.installed;
 const SPEED = ["Slowest", "Slower", "Medium", "Faster", "Fastest"];
 
@@ -109,6 +129,7 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
   const [activeJobs, setActiveJobs] = useState<Record<string, JobEvent>>({});
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [importing, setImporting] = useState(false);
+  const [mediaFilter, setMediaFilter] = useState<MediaFilter>("all");
   const [filter, setFilter] = useState<Filter>("all");
   const [error, setError] = useState<string | null>(null);
   const confirm = useConfirm();
@@ -194,16 +215,53 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
     onPreview: setPreview,
   });
   const card = (m: LocalModel, first = false) => <ModelCard key={m.id} first={first} {...props(m)} />;
-  const shown = models?.filter((m) => matches(m, filter)) ?? [];
+  const matchesMedia = (m: LocalModel, mf: MediaFilter) =>
+    mf === "all" || (mf === "video" ? isVideoModel(m) : !isVideoModel(m));
+  const mediaPool = models?.filter((m) => matchesMedia(m, mediaFilter)) ?? [];
+  const shown = mediaPool.filter((m) => matches(m, filter));
   const wontRun = shown.filter((m) => !runsHere(m));
+  const imageCount = models?.filter((m) => !isVideoModel(m)).length ?? 0;
+  const videoCount = models?.filter((m) => isVideoModel(m)).length ?? 0;
+  const installedImages = installed.filter((m) => !isVideoModel(m) && matchesMedia(m, mediaFilter));
+  const installedVideos = installed.filter((m) => isVideoModel(m) && matchesMedia(m, mediaFilter));
+  const visibleFilters = FILTERS.filter(([id]) => {
+    if (mediaFilter === "video") return id === "all" || id === "t2v" || id === "i2v";
+    return id === "all" || id === "photo" || id === "text" || id === "fast";
+  });
+  const hasSubFilters = visibleFilters.some(([id]) => id !== "all" && mediaPool.some((m) => matches(m, id)));
+  const filterPills = hasSubFilters ? (
+    <fieldset className="good-for">
+      <legend className="sr-only">Filter</legend>
+      <div className="good-for-grid">
+        {visibleFilters.map(([id, label, hint, icon]) => {
+          const count = mediaPool.filter((m) => matches(m, id)).length;
+          return (
+            (count > 0 || id === filter) && (
+              <label key={id} className="good-for-card" title={hint}>
+                <input type="radio" name="model-filter" checked={filter === id} onChange={() => setFilter(id)} />
+                <span className="good-for-icon" aria-hidden="true">
+                  <Icon name={icon} size={14} />
+                </span>
+                <span className="good-for-text">
+                  <strong>{label}</strong>
+                </span>
+                <span className="count num">{count}</span>
+              </label>
+            )
+          );
+        })}
+      </div>
+    </fieldset>
+  ) : null;
+  const firstTierId = TIERS.find(([tier]) => shown.some((m) => m.tier === tier && runsHere(m)))?.[0];
   const tierSection = ([tier, title, cap, icon]: Section) => {
     const rows = shown.filter((m) => m.tier === tier && runsHere(m));
     return (
       rows.length > 0 && (
         <section key={tier} className="tier" aria-labelledby={`tier-${tier}`}>
-          <SectionHead id={`tier-${tier}`} icon={icon} title={title} cap={cap} />
+          <SectionHead id={`tier-${tier}`} icon={icon} title={title} cap={cap} right={tier === firstTierId ? filterPills : undefined} />
           <div className="model-grid">
-            {rows.map((m, i) => card(m, tier === "best" && i === 0 && filter === "all"))}
+            {rows.map((m, i) => card(m, tier === "best" && i === 0 && filter === "all" && mediaFilter === "all"))}
           </div>
         </section>
       )
@@ -213,7 +271,7 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
 
   return (
     <>
-      <PageHeader title="Models" lead="Image models picked to fit this computer">
+      <PageHeader title="Models" lead="Image and video models sized for this computer">
         <div className="page-head-actions">
           <button type="button" className="small" onClick={() => setImporting(true)}>
             <Icon name="plus" size={16} />
@@ -262,38 +320,56 @@ export default function Models({ tab }: { tab: "discover" | "installed" }) {
               <p className="model-row muted">{tab === "installed" ? "Nothing installed yet. Pick one from Discover." : "The catalog has no local models."}</p>
             )}
           </div>
-          {tab === "installed" && installed.length > 0 && <div className="model-grid">{installed.map((m) => card(m))}</div>}
+          {tab === "installed" && installed.length > 0 && (
+            <>
+              {installedImages.length > 0 && installedVideos.length > 0 && (
+                <div className="media-switch-row">
+                  <Tabs
+                    label="Media type"
+                    value={mediaFilter}
+                    onChange={(v) => setMediaFilter(v)}
+                    options={[
+                      ["all", `All (${installed.length})`],
+                      ["image", `Image (${installed.filter((m) => !isVideoModel(m)).length})`],
+                      ["video", `Video (${installed.filter((m) => isVideoModel(m)).length})`],
+                    ]}
+                  />
+                </div>
+              )}
+              {installedImages.length > 0 && (
+                <section className="tier" aria-labelledby="inst-img">
+                  {installedVideos.length > 0 && <SectionHead id="inst-img" icon="image" title="Image models" cap="Generate still images" />}
+                  <div className="model-grid">{installedImages.map((m) => card(m))}</div>
+                </section>
+              )}
+              {installedVideos.length > 0 && (
+                <section className="tier" aria-labelledby="inst-vid">
+                  <SectionHead id="inst-vid" icon="film" title="Video models" cap="Generate text-to-video and image-to-video clips" />
+                  <div className="model-grid">{installedVideos.map((m) => card(m))}</div>
+                </section>
+              )}
+            </>
+          )}
         </section>
       ) : (
         <>
-          <fieldset className="good-for">
-            <legend className="sr-only">Good for</legend>
-            <div className="good-for-head">
-              <span className="filter-label" aria-hidden="true">
-                Good for
-              </span>
-              <span className="cap">Filter models by what you want to make</span>
-            </div>
-            <div className="good-for-grid">
-              {FILTERS.map(([id, label, hint, icon]) => {
-                const count = models.filter((m) => matches(m, id)).length;
-                return (
-                  (count > 0 || id === filter) && (
-                    <label key={id} className="good-for-card" title={hint}>
-                      <input type="radio" name="model-filter" checked={filter === id} onChange={() => setFilter(id)} />
-                      <span className="good-for-icon" aria-hidden="true">
-                        <Icon name={icon} size={16} />
-                      </span>
-                      <span className="good-for-text">
-                        <strong>{label}</strong>
-                      </span>
-                      <span className="count num">{count}</span>
-                    </label>
-                  )
-                );
-              })}
-            </div>
-          </fieldset>
+          <div className="media-switch-row">
+            <Tabs
+              label="Media type"
+              value={mediaFilter}
+              onChange={(v) => {
+                setMediaFilter(v);
+                if (v === "video" && (filter === "photo" || filter === "text" || filter === "fast")) setFilter("all");
+                if (v === "image" && (filter === "t2v" || filter === "i2v")) setFilter("all");
+              }}
+              options={[
+                ["all", `All (${models.length})`],
+                ["image", `Image (${imageCount})`],
+                ["video", `Video (${videoCount})`],
+              ]}
+            />
+          </div>
+          {!firstTierId && filterPills}
           {TIERS.map(tierSection)}
           {unlockNames.length > 0 && (
             <section className="card unlock" aria-labelledby="unlock-title">
@@ -416,7 +492,7 @@ type RowProps = {
   onPreview: (p: PreviewState) => void;
 };
 
-function SectionHead({ id, icon, title, cap }: { id: string; icon: IconName; title: string; cap: string }) {
+function SectionHead({ id, icon, title, cap, right }: { id: string; icon: IconName; title: string; cap: string; right?: React.ReactNode }) {
   return (
     <div className="section-head">
       <span className="section-icon" aria-hidden="true">
@@ -426,6 +502,7 @@ function SectionHead({ id, icon, title, cap }: { id: string; icon: IconName; tit
         <h2 id={id}>{title}</h2>
         <span className="cap">{cap}</span>
       </div>
+      {right && <div className="section-head-right">{right}</div>}
     </div>
   );
 }
@@ -440,6 +517,7 @@ const CAT_ICON: Record<Category, IconName> = {
   photo: "camera",
   art: "palette",
   text: "text",
+  video: "film",
 };
 
 function ModelPreview({ m, first, onPreview }: { m: LocalModel; first: boolean; onPreview: (p: PreviewState) => void }) {
@@ -472,8 +550,10 @@ function ModelPreview({ m, first, onPreview }: { m: LocalModel; first: boolean; 
   const showYours = Boolean(yours && (mode === "yours" || !sample));
   const activeSrc = showYours ? yours! : sample;
   const activeMode: "yours" | "sample" = showYours ? "yours" : "sample";
+  const isVideo = isVideoModel(m);
   const badgeText = first ? "Best match" : m.installed ? "Installed" : FIT_BADGE[m.fit];
-  const iconName: IconName = m.categories[0] ? CAT_ICON[m.categories[0]] : "image";
+  const iconName: IconName = isVideo ? "film" : m.categories[0] ? CAT_ICON[m.categories[0]] : "image";
+  const mediaLabel = isVideo ? (m.abilities.init_image ? "Image → Video" : "Video") : "Image";
 
   return (
     <div ref={ref} className="model-preview">
@@ -494,12 +574,12 @@ function ModelPreview({ m, first, onPreview }: { m: LocalModel; first: boolean; 
         >
           <img src={activeSrc} alt={`${m.name} preview`} loading="lazy" />
           <span className="model-preview-caption">
-            <span>{activeMode === "yours" ? "Your latest image" : info?.spec ?? "Sample output"}</span>
+            <span>{activeMode === "yours" ? "Your latest output" : info?.spec ?? "Sample output"}</span>
             <span>Preview</span>
           </span>
         </button>
       ) : (
-        <div className={`model-preview-fallback ${m.categories[0] ?? (m.imported_workflow ? "text" : "default")}`}>
+        <div className={`model-preview-fallback ${isVideo ? "video" : m.categories[0] ?? (m.imported_workflow ? "text" : "default")}`}>
           <div className="model-preview-emblem" aria-hidden="true">
             {m.imported_workflow ? <GitBranch size={24} weight="duotone" /> : <Icon name={iconName} size={24} />}
           </div>
@@ -508,13 +588,17 @@ function ModelPreview({ m, first, onPreview }: { m: LocalModel; first: boolean; 
               <span className="model-preview-chip">{m.imported_workflow ? "Custom workflow" : m.precision}</span>
               {m.abilities.steps !== null && <span className="model-preview-chip">{m.abilities.steps} steps</span>}
             </div>
-            <span className="cap">Preview generates on first image</span>
+            <span className="cap">{isVideo ? "Preview generates on first video" : "Preview generates on first image"}</span>
           </div>
         </div>
       )}
       <span className={first ? "model-preview-badge best" : "model-preview-badge"}>
         {first && <Icon name="star" size={12} />}
         {badgeText}
+      </span>
+      <span className={isVideo ? "model-media-pill video" : "model-media-pill"}>
+        <Icon name={isVideo ? "film" : "image"} size={12} />
+        {mediaLabel}
       </span>
       {yours && sample && (
         <div className="model-preview-toggle" role="group" aria-label="Preview source">
@@ -662,6 +746,12 @@ function Abilities({ m }: { m: LocalModel }) {
   const mp = a.max_pixels && Math.round((a.max_pixels / 1e6) * 10) / 10;
   return (
     <ul className="spec-list num" aria-label={`What ${m.name} supports`}>
+      {a.frames != null && (
+        <li title="Default frames and frame rate">
+          <Icon name="film" size={13} />
+          {a.frames}f · {a.fps ?? 16} fps
+        </li>
+      )}
       {a.steps !== null && (
         <li title={fast(m) ? "Fast generation (under 8 steps)" : "Default steps"}>
           <Icon name="bolt" size={13} />
@@ -804,18 +894,34 @@ function ModelActions({ m, busy, act, onSettings, onWorkflow, onDelete, onRemove
 }
 
 // Mirrors ModelSettings in host/app/catalog.py and _view() in host/app/model_settings.py.
-type Values = { width?: number; height?: number; steps?: number; cfg?: number; negative?: string };
+type Values = { width?: number; height?: number; steps?: number; cfg?: number; frames?: number; fps?: number; negative?: string };
 type SettingsView = {
   settings: Values;
-  defaults: { width: number; height: number; steps: number | null; cfg: number | null; negative: string };
-  limits: { steps: [number, number] | null; cfg: [number, number] | null; multiple_of: number; min_side: number; supports_negative: boolean };
+  defaults: { width: number; height: number; steps: number | null; cfg: number | null; frames?: number | null; fps?: number | null; negative: string };
+  limits: {
+    steps: [number, number] | null;
+    cfg: [number, number] | null;
+    frames?: [number, number] | null;
+    fps?: [number, number] | null;
+    multiple_of: number;
+    min_side: number;
+    supports_negative: boolean;
+  };
 };
-const FIELDS = ["width", "height", "steps", "cfg", "negative"] as const;
+const FIELDS = ["width", "height", "steps", "cfg", "frames", "fps", "negative"] as const;
 
 /** The user's own defaults for one model; a request, style or quality choice still wins. */
 function ModelSettings({ model, onClose }: { model: LocalModel; onClose: () => void }) {
   const [view, setView] = useState<SettingsView | null>(null);
-  const [draft, setDraft] = useState<Record<(typeof FIELDS)[number], string>>({ width: "", height: "", steps: "", cfg: "", negative: "" });
+  const [draft, setDraft] = useState<Record<(typeof FIELDS)[number], string>>({
+    width: "",
+    height: "",
+    steps: "",
+    cfg: "",
+    frames: "",
+    fps: "",
+    negative: "",
+  });
   const [error, setError] = useState<string | null>(null);
   const url = `/api/v1/models/${model.id}/settings`;
 
@@ -856,7 +962,7 @@ function ModelSettings({ model, onClose }: { model: LocalModel; onClose: () => v
 
   return (
     <Modal title={`${model.name} settings`} onClose={onClose}>
-      <p className="small">Used when an image doesn't ask for something else. Leave a field empty for the model's default.</p>
+      <p className="small">Used when a generation doesn't ask for something else. Leave a field empty for the model's default.</p>
       {view && lim && def && (
         <div className="form" onKeyDown={enter}>
           <div className="size-pair">
@@ -885,6 +991,24 @@ function ModelSettings({ model, onClose }: { model: LocalModel; onClose: () => v
               <input type="number" inputMode="decimal" min={lim.cfg[0]} max={lim.cfg[1]} step={0.1} placeholder={String(def.cfg ?? "")} {...field("cfg")} />
               <span className="help">
                 {lim.cfg[0]} to {lim.cfg[1]}. How closely it follows the prompt.
+              </span>
+            </label>
+          )}
+          {lim.frames && (
+            <label>
+              Frames
+              <input type="number" inputMode="numeric" min={lim.frames[0]} max={lim.frames[1]} placeholder={String(def.frames ?? "")} {...field("frames")} />
+              <span className="help">
+                {lim.frames[0]} to {lim.frames[1]}. Total frames per clip.
+              </span>
+            </label>
+          )}
+          {lim.fps && (
+            <label>
+              FPS
+              <input type="number" inputMode="numeric" min={lim.fps[0]} max={lim.fps[1]} placeholder={String(def.fps ?? "")} {...field("fps")} />
+              <span className="help">
+                {lim.fps[0]} to {lim.fps[1]}. Playback frame rate.
               </span>
             </label>
           )}
