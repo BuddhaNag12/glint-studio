@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field, ValidationError
 
 from app.auth import require_api_key, require_main_key
+from app.comfy_client import infer_mime_and_ext
 from app.errors import ApiError
 from app.jobs import Job
 from app.model_folders import get_setting, update_settings
@@ -39,9 +40,11 @@ class History:
             return
         item_id = f"{int(job.created * 1000):013d}-{job.id}"
         image = job.result.images[0]  # shortcut: n > 1 keeps the first image only; the dashboard asks for one
+        media_type = "video" if image.mime_type.startswith("video/") else "image"
         meta = {
             "id": item_id, "created": job.created, "prompt": job.prompt, "model": job.model, "style": job.style,
             "seed": job.result.seed, "elapsed_ms": job.elapsed_ms, "key": job.key, "file": item_id + image.extension,
+            "mime_type": image.mime_type, "media_type": media_type,
             **job.params,
         }
         try:
@@ -91,6 +94,26 @@ class History:
             raise ApiError("not_found", "That image isn't in the history any more.") from None
         return {**_public(meta), "b64_json": base64.b64encode(data).decode("ascii")}
 
+    def delete(self, item_id: str, key: str | None) -> None:
+        meta = None
+        if self.folder is not None and re.match(ID, item_id):
+            meta = self._read(self.folder / f"{item_id}.json")
+        if meta is None or (key is not None and meta.get("key") != key):
+            raise ApiError("not_found", "That image isn't in the history any more.")
+        for path in self.folder.glob(f"{item_id}.*"):  # type: ignore[union-attr]
+            path.unlink(missing_ok=True)
+
+    def clear(self, key: str | None) -> None:
+        if self.folder is None or not self.folder.is_dir():
+            return
+        for path in list(self.folder.glob("*.json")):
+            if key is not None:
+                meta = self._read(path)
+                if meta is None or meta.get("key") != key:
+                    continue
+            for sibling in self.folder.glob(f"{path.stem}.*"):
+                sibling.unlink(missing_ok=True)
+
     def latest_by_model(self) -> dict[str, str]:
         """Newest saved history item id per model, for previews on the Models page."""
         if self.folder is None or not self.folder.is_dir():
@@ -116,7 +139,13 @@ class History:
 
 
 def _public(meta: dict) -> dict:
-    return {k: v for k, v in meta.items() if k not in ("key", "file")}
+    out = {k: v for k, v in meta.items() if k not in ("key", "file")}
+    if "mime_type" not in out and meta.get("file"):
+        out["mime_type"] = infer_mime_and_ext(str(meta["file"]))[0]
+    if "media_type" not in out:
+        mime = str(out.get("mime_type") or "")
+        out["media_type"] = "video" if mime.startswith("video/") else "image"
+    return out
 
 
 class Profile(BaseModel):
@@ -173,6 +202,16 @@ async def history(
 @router.get("/api/v1/history/{item_id}", dependencies=[Depends(require_api_key)])
 async def history_item(item_id: str, request: Request) -> dict:
     return await asyncio.to_thread(request.app.state.history.get, item_id, _only(request))
+
+
+@router.delete("/api/v1/history/{item_id}", status_code=204, dependencies=[Depends(require_api_key)])
+async def delete_history_item(item_id: str, request: Request) -> None:
+    await asyncio.to_thread(request.app.state.history.delete, item_id, _only(request))
+
+
+@router.delete("/api/v1/history", status_code=204, dependencies=[Depends(require_api_key)])
+async def clear_history(request: Request) -> None:
+    await asyncio.to_thread(request.app.state.history.clear, _only(request))
 
 
 @router.get("/api/v1/profiles", dependencies=[Depends(require_main_key)])

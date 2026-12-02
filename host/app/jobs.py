@@ -52,6 +52,7 @@ class Job:
     data: list[Any] | None = None  # the formatted images, built once on first read
     params: dict = field(default_factory=dict)  # size, steps, cfg and the user's negative: for history and per-step time
     n: int = 1  # images asked for, so a key's daily cap can count the ones still waiting
+    timeout_seconds: float | None = None
 
     @property
     def elapsed_ms(self) -> int | None:
@@ -85,10 +86,13 @@ class JobQueue:
 
     def submit(
         self, run: Runner, *, model: str, prompt: str, response_format: str, local: bool, style: str | None = None,
-        key: str | None = None, params: dict | None = None, n: int = 1,
+        key: str | None = None, params: dict | None = None, n: int = 1, timeout_seconds: float | None = None,
     ) -> Job:
         self._prune()
-        job = Job(uuid.uuid4().hex, model, prompt, response_format, local, style, key, params=params or {}, n=n)
+        job = Job(
+            uuid.uuid4().hex, model, prompt, response_format, local, style, key,
+            params=params or {}, n=n, timeout_seconds=timeout_seconds,
+        )
         self.jobs[job.id] = job
         self._emit("queued", job)
         job.task = asyncio.create_task(self._drive(job, run))
@@ -176,9 +180,10 @@ class JobQueue:
                         if len(inspect.signature(run).parameters) >= 3
                         else run(on_progress, on_preview)
                     )
-                    job.result = await asyncio.wait_for(coro, self.run_timeout)
+                    limit = job.timeout_seconds or self.run_timeout
+                    job.result = await asyncio.wait_for(coro, limit)
                 except TimeoutError:
-                    raise ApiError("timeout", f"Generation took over {self.run_timeout:.0f}s.") from None
+                    raise ApiError("timeout", f"Generation took over {limit:.0f}s.") from None
             finally:
                 if job.local:
                     self._slots.release()

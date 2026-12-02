@@ -1,0 +1,77 @@
+{
+  "id": "ltx-video",
+  "name": "LTX-Video 2B v0.9.5",
+  "family": "ltx-video",
+  "description": "Real-time capable 2B video diffusion model with crisp 24 fps motion.",
+  "categories": ["video"],
+  "media_type": "video",
+  "provider": "comfyui",
+  "license": {
+    "name": "ltx-video-open-rail-m",
+    "url": "https://huggingface.co/Lightricks/LTX-Video/blob/main/ltx-video-2b-v0.9.5.license.txt",
+    "commercial_ok": true
+  },
+  "quality_rank": 70,
+  "workflow": "ltx-video",
+  "negative": "low quality, worst quality, deformed, distorted, disfigured, motion smear, motion artifacts, fused fingers, bad anatomy, weird hand, ugly",
+  "requires_hf_token": false,
+  "variants": [
+    {
+      "precision": "bf16",
+      "min_vram_gb": 8,
+      "files": [
+        {
+          "url": "https://huggingface.co/Lightricks/LTX-Video/resolve/main/ltx-video-2b-v0.9.5.safetensors",
+          "sha256": "720d15c9f19f7d0f6b2a92bbbc34410e2cfb2f6856a100b38f734fbf973d4adf",
+          "bytes": 6340729500,
+          "dest": "checkpoints/ltx-video-2b-v0.9.5.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn_scaled.safetensors",
+          "sha256": "a498f0485dc9536735258018417c3fd7758dc3bccc0a645feaa472b34955557a",
+          "bytes": 5157348688,
+          "dest": "text_encoders/t5xxl_fp8_e4m3fn_scaled.safetensors"
+        }
+      ]
+    }
+  ],
+  "defaults": {
+    "shape": "landscape",
+    "steps": 25,
+    "cfg": 3.0,
+    "frames": 49,
+    "fps": 24
+  },
+  "quality": {
+    "fast": {
+      "steps": 16,
+      "frames": 33
+    },
+    "standard": {
+      "steps": 25,
+      "frames": 49
+    },
+    "best": {
+      "steps": 35,
+      "frames": 73
+    }
+  },
+  "limits": {
+    "sizes": {
+      "landscape": [768, 512],
+      "portrait": [512, 768],
+      "square": [512, 512]
+    },
+    "custom_size": true,
+    "multiple_of": 32,
+    "min_side": 256,
+    "max_pixels": 524288,
+    "steps": [10, 60],
+    "cfg": [1.0, 10.0],
+    "frames": [9, 121],
+    "fps": [8, 30],
+    "n_max": 1,
+    "supports_negative": true,
+    "supports_seed": true
+  }
+}

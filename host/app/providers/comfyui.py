@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import inspect
 from collections.abc import Callable
 from pathlib import Path
@@ -41,11 +43,13 @@ class ComfyUIProvider:
         roots: Callable[[], list[Path]] = lambda: [],
         hardware: Callable[[], dict] = lambda: {"backend": "cpu", "vram_budget_gb": 0.0},
         extra_workflows_dirs: list[Path] = (),
+        video_timeout_seconds: float | None = None,
     ) -> None:
         self.client = client
         self.workflows_dir = workflows_dir  # the catalog's workflow templates
         self.extra_workflows_dirs = [d for d in extra_workflows_dirs if d]  # online catalog, ComfyUI's templates
         self.timeout_seconds = timeout_seconds
+        self.video_timeout_seconds = video_timeout_seconds if video_timeout_seconds is not None else max(timeout_seconds, 3600.0)
         self.roots = roots  # model folders, to find which variant is downloaded
         self.hardware = hardware  # the app's machine scan, to pick the variant that fits
 
@@ -67,6 +71,20 @@ class ComfyUIProvider:
         on_node: NodeFn | None = None,
     ) -> ProviderResult:
         p = request.params
+        uploaded_init: str | None = None
+        if request.init_image:
+            raw_b64 = request.init_image.split(",", 1)[1] if "," in request.init_image and request.init_image.startswith("data:") else request.init_image
+            try:
+                raw_bytes = base64.b64decode(raw_b64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ApiError("bad_params", "init_image must be valid base64 or a data URL.") from exc
+            try:
+                uploaded_init = await self.client.upload_image(raw_bytes)
+            except ComfyConnectionError as exc:
+                raise ApiError("engine_down", str(exc)) from exc
+            except ComfyExecutionError as exc:
+                raise ApiError("workflow_failed", str(exc)) from exc
+
         # model_construct: the composed prompt may pass GenerateRequest's 4000-char cap, and the
         # values were already checked against the model's limits.
         fields = GenerateRequest.model_construct(
@@ -76,6 +94,9 @@ class ComfyUIProvider:
             height=p.height,
             steps=p.steps,
             cfg=p.cfg,
+            frames=p.frames,
+            fps=p.fps,
+            init_image=uploaded_init,
             seed=request.seed,
         )
         try:
@@ -88,7 +109,8 @@ class ComfyUIProvider:
             variant = runnable_variant(self.hardware(), request.model, self.roots())
             if variant:
                 use_model_files(workflow, [f.dest for f in variant.files])
-            return await self.run_workflow(workflow, mapping, fields, on_progress, on_preview, on_node)
+            timeout = self.video_timeout_seconds if request.model.media_type == "video" else self.timeout_seconds
+            return await self.run_workflow(workflow, mapping, fields, on_progress, on_preview, on_node, timeout_seconds=timeout)
         except (WorkflowNotFoundError, WorkflowValidationError) as exc:
             raise ApiError("workflow_failed", f"{request.model.name}: {exc}") from exc
 
@@ -100,6 +122,7 @@ class ComfyUIProvider:
         on_progress: ProgressFn | None = None,
         on_preview: PreviewFn | None = None,
         on_node: NodeFn | None = None,
+        timeout_seconds: float | None = None,
     ) -> ProviderResult:
         """Fill and run any API-format workflow. Raises WorkflowValidationError when the mapping
         doesn't fit the workflow, so callers running a user's own workflow can report it as such."""
@@ -107,7 +130,7 @@ class ComfyUIProvider:
         try:
             kwargs: dict[str, Any] = {
                 "output_node_id": mapping.output_node_id,
-                "timeout_seconds": self.timeout_seconds,
+                "timeout_seconds": timeout_seconds if timeout_seconds is not None else self.timeout_seconds,
                 "on_progress": on_progress,
                 "on_preview": on_preview,
             }

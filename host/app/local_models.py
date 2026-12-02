@@ -55,11 +55,26 @@ def _short_of_disk(hw: dict, size: int, installed: bool) -> bool:
 
 
 def speed_cost(model: CatalogModel, variant: Variant) -> float:
-    """Relative time per image at the model's defaults: the weights read each step × steps × pixels.
+    """Relative time per generation at the model's defaults: the weights read each step × steps × pixels × frames.
     Only the ratio between two models on one machine means anything; it's an estimate."""
     w, h = model.limits.sizes[model.defaults.shape]
     weights = sum(f.bytes for f in variant.files if f.dest.startswith(("diffusion_models/", "checkpoints/")))
-    return (weights or _variant_bytes(variant)) * (model.defaults.steps or 1) * w * h
+    return (weights or _variant_bytes(variant)) * (model.defaults.steps or 1) * w * h * (model.defaults.frames or 1)
+
+
+def _abilities(model: CatalogModel) -> dict[str, Any]:
+    """What Discover shows on each model row."""
+    return {
+        "steps": model.defaults.steps,
+        "negative": model.limits.supports_negative,
+        "seed": model.limits.supports_seed,
+        "custom_size": model.limits.custom_size,
+        "max_pixels": model.limits.max_pixels,
+        "frames": model.defaults.frames,
+        "fps": model.defaults.fps,
+        "init_image": model.limits.supports_init_image,
+        "requires_init_image": model.limits.requires_init_image,
+    }
 
 
 def memory_split(hw: dict) -> dict:
@@ -111,14 +126,9 @@ def recommend_one(hw: dict, model: CatalogModel, installed: bool) -> dict:
         "cost": speed_cost(model, variant),
         "description": model.description,
         "categories": model.categories,
+        "media_type": model.media_type,
         "requires_hf_token": model.requires_hf_token,
-        "abilities": {  # what Discover shows on each row
-            "steps": model.defaults.steps,
-            "negative": model.limits.supports_negative,
-            "seed": model.limits.supports_seed,
-            "custom_size": model.limits.custom_size,
-            "max_pixels": model.limits.max_pixels,
-        },
+        "abilities": _abilities(model),
     }
 
 
@@ -184,16 +194,11 @@ def workflow_model_row(model: CatalogModel, s_per_image: float | None = None) ->
         "speed_note": None,
         "description": model.description,
         "categories": model.categories,
+        "media_type": model.media_type,
         "requires_hf_token": False,
         "imported_workflow": True,
         "user_added": True,
-        "abilities": {
-            "steps": model.defaults.steps,
-            "negative": model.limits.supports_negative,
-            "seed": model.limits.supports_seed,
-            "custom_size": model.limits.custom_size,
-            "max_pixels": model.limits.max_pixels,
-        },
+        "abilities": _abilities(model),
     }
 
 

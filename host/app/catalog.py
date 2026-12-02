@@ -20,7 +20,8 @@ logger = logging.getLogger(__name__)
 
 ID_PATTERN = r"^[a-z0-9][a-z0-9_-]*$"
 Quality = Literal["fast", "standard", "best"]
-Category = Literal["photo", "art", "text"]  # what Discover filters by; "fast" comes from the steps
+Category = Literal["photo", "art", "text", "video"]  # what Discover filters by; "fast" comes from the steps
+MediaType = Literal["image", "video"]
 
 
 class _Strict(BaseModel):
@@ -37,6 +38,8 @@ class License(_Strict):
 class Params(_Strict):
     steps: int | None = None
     cfg: float | None = None
+    frames: int | None = None
+    fps: int | None = None
 
 
 class Defaults(Params):
@@ -51,6 +54,8 @@ class ModelSettings(_Strict):
     height: int | None = None
     steps: int | None = None
     cfg: float | None = None
+    frames: int | None = None
+    fps: int | None = None
     negative: str | None = Field(default=None, max_length=4000)
 
 
@@ -62,9 +67,13 @@ class Limits(_Strict):
     max_pixels: int | None = None
     steps: tuple[int, int] | None = None  # None: the model takes no steps value
     cfg: tuple[float, float] | None = None
+    frames: tuple[int, int] | None = None
+    fps: tuple[int, int] | None = None
     n_max: int = Field(default=1, ge=1)
     supports_negative: bool = True
     supports_seed: bool = True
+    supports_init_image: bool = False
+    requires_init_image: bool = False
 
 
 class ModelFile(_Strict):
@@ -72,7 +81,7 @@ class ModelFile(_Strict):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     bytes: int = Field(gt=0)
     # Relative to the models folder; the app writes here, so no "..", no absolute paths.
-    dest: str = Field(pattern=r"^(checkpoints|diffusion_models|text_encoders|vae|loras)/[A-Za-z0-9][A-Za-z0-9._-]*$")
+    dest: str = Field(pattern=r"^(checkpoints|diffusion_models|text_encoders|vae|loras|clip_vision)/[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 class Variant(_Strict):
@@ -87,6 +96,7 @@ class CatalogModel(_Strict):
     family: str = ""
     description: str = ""  # one sentence for Discover
     categories: list[Category] = Field(default_factory=list)
+    media_type: MediaType = "image"
     provider: str = "comfyui"
     remote_id: str | None = None  # the provider's own name for the model, when it differs from id
     cloud: bool = False  # runs on someone else's server and may spend the user's credits
@@ -103,6 +113,8 @@ class CatalogModel(_Strict):
 
     @model_validator(mode="after")
     def _check_consistency(self) -> CatalogModel:
+        if self.limits.requires_init_image and not self.limits.supports_init_image:
+            self.limits.supports_init_image = True
         if self.provider == "comfyui" and not self.workflow:
             raise ValueError("comfyui models need a 'workflow'.")
         if self.defaults.shape not in self.limits.sizes:
@@ -111,7 +123,7 @@ class CatalogModel(_Strict):
             _check_size(self.limits, width, height, label=f"limits.sizes.{name}", named_ok=True)
         for label, params in [("defaults", self.defaults), *self.quality.items()]:
             try:
-                _check_steps_cfg(self.limits, params.steps, params.cfg)
+                _check_bounds(self.limits, params.steps, params.cfg, params.frames, params.fps)
             except ApiError as exc:
                 raise ValueError(f"{label}: {exc.message}") from exc
         return self
@@ -128,6 +140,8 @@ class ResolvedParams:
     steps: int | None
     cfg: float | None
     n: int
+    frames: int | None = None
+    fps: int | None = None
 
 
 def load_catalog(catalog_dir: Path) -> dict[str, CatalogModel]:
@@ -156,6 +170,9 @@ def resolve_params(
     height: int | None = None,
     steps: int | None = None,
     cfg: float | None = None,
+    frames: int | None = None,
+    duration: float | None = None,
+    fps: int | None = None,
     n: int = 1,
 ) -> ResolvedParams:
     """Pick each value by precedence (request > style > quality preset > model default), then check it."""
@@ -188,7 +205,22 @@ def resolve_params(
                 )
             width, height = model.limits.sizes[shape]
 
-    resolved = ResolvedParams(width, height, pick("steps", steps), pick("cfg", cfg), n)
+    resolved_fps = pick("fps", fps)
+    if frames is None and duration is not None:
+        if model.limits.frames is None or not resolved_fps:
+            raise ApiError("bad_params", "This model does not take a duration value.")
+        frames = max(1, round(duration * resolved_fps))
+    resolved_frames = pick("frames", frames)
+
+    resolved = ResolvedParams(
+        width,
+        height,
+        pick("steps", steps),
+        pick("cfg", cfg),
+        n,
+        frames=resolved_frames,
+        fps=resolved_fps,
+    )
     check_params(model, resolved)
     return resolved
 
@@ -197,7 +229,7 @@ def check_params(model: CatalogModel, params: ResolvedParams) -> None:
     """Reject anything outside the model's limits before it reaches the GPU or a paid API."""
     limits = model.limits
     _check_size(limits, params.width, params.height, label="size", named_ok=False)
-    _check_steps_cfg(limits, params.steps, params.cfg)
+    _check_bounds(limits, params.steps, params.cfg, params.frames, params.fps)
     if not 1 <= params.n <= limits.n_max:
         raise ApiError("bad_params", f"n must be between 1 and {limits.n_max} for {model.name}.")
 
@@ -208,7 +240,7 @@ def check_settings(model: CatalogModel, settings: ModelSettings) -> None:
         raise ApiError("bad_params", "Set both width and height, or neither.")
     if settings.width is not None and settings.height is not None:
         _check_size(model.limits, settings.width, settings.height, label="size", named_ok=False)
-    _check_steps_cfg(model.limits, settings.steps, settings.cfg)
+    _check_bounds(model.limits, settings.steps, settings.cfg, settings.frames, settings.fps)
     if settings.negative and not model.limits.supports_negative:
         raise ApiError("bad_params", f"{model.name} doesn't use a negative prompt.")
 
@@ -234,7 +266,16 @@ def with_user_settings(engine_file: Path | None, model: CatalogModel) -> Catalog
     settings = read_user_settings(engine_file, model)
     if settings is None:
         return model
-    update: dict = {k: v for k, v in (("steps", settings.steps), ("cfg", settings.cfg)) if v is not None}
+    update: dict = {
+        k: v
+        for k, v in (
+            ("steps", settings.steps),
+            ("cfg", settings.cfg),
+            ("frames", settings.frames),
+            ("fps", settings.fps),
+        )
+        if v is not None
+    }
     if settings.width is not None and settings.height is not None:
         update["size"] = (settings.width, settings.height)
     negative = model.negative if settings.negative is None else settings.negative
@@ -255,8 +296,19 @@ def _check_size(limits: Limits, width: int, height: int, *, label: str, named_ok
         raise ApiError("bad_params", f"{label} {width}x{height} is over {limits.max_pixels} pixels.")
 
 
-def _check_steps_cfg(limits: Limits, steps: int | None, cfg: float | None) -> None:
-    for name, value, bounds in (("steps", steps, limits.steps), ("cfg", cfg, limits.cfg)):
+def _check_bounds(
+    limits: Limits,
+    steps: int | None,
+    cfg: float | None,
+    frames: int | None = None,
+    fps: int | None = None,
+) -> None:
+    for name, value, bounds in (
+        ("steps", steps, limits.steps),
+        ("cfg", cfg, limits.cfg),
+        ("frames", frames, limits.frames),
+        ("fps", fps, limits.fps),
+    ):
         if value is None:
             continue
         if bounds is None:

@@ -42,7 +42,7 @@ export default function Usage() {
       <SettingRow
         label="Record usage"
         id="record-usage"
-        hint={`Counts each image for the Dashboard and keeps it in Generate's history. Off keeps what's there and adds nothing. History older than ${settings?.keep_days ?? 400} days is removed.`}
+        hint={`Counts each generation for the Dashboard and keeps it in Generate's history. Off keeps what's there and adds nothing. History older than ${settings?.keep_days ?? 400} days is removed.`}
       >
         <input
           id="record-usage"

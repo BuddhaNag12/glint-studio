@@ -1,4 +1,4 @@
-import { CSSProperties, FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
+import { ClipboardEvent, CSSProperties, DragEvent, FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import { api, JobEvent, Model, onJobEvents, Quality, secs, Style, System } from "./api";
 import { Alert, Fit, Icon, iconOr, Tabs, useConfirm } from "./ui";
 import History, { HistoryItem } from "./History";
@@ -8,12 +8,37 @@ import StyleEditor, { BLANK, copyOf, Listed } from "./Styles";
 const SAMPLES = import.meta.glob("./styles/*.jpg", { eager: true, query: "?url", import: "default" }) as Record<string, string>;
 const sampleOf = (id: string): string | undefined => SAMPLES[`./styles/${id}.jpg`];
 
-const EXAMPLES = [
-  "A lighthouse on a cliff at dusk, warm light in the windows",
-  "A red fox curled up in fresh snow",
-  "A cozy reading nook with rain on the window",
-  "A tiny astronaut tending a garden on the moon",
-];
+type GenMode = "image" | "t2v" | "i2v";
+const modeOf = (m?: Model | null): GenMode =>
+  m?.media_type === "video" ? (m.limits.supports_init_image ? "i2v" : "t2v") : "image";
+
+const EXAMPLES_BY_MODE: Record<GenMode, string[]> = {
+  image: [
+    "A lighthouse on a cliff at dusk, warm light in the windows",
+    "A red fox curled up in fresh snow",
+    "A cozy reading nook with rain on the window",
+    "A tiny astronaut tending a garden on the moon",
+  ],
+  t2v: [
+    "Slow aerial drone push over misty pine mountains at sunrise, golden volumetric light",
+    "Ocean waves crashing in slow motion against wet basalt cliffs under a pastel sky",
+    "Raindrops falling across a neon-lit Tokyo street at night, shimmering puddles",
+    "A red fox trotting through fresh powder snow while snowflakes drift past the lens",
+  ],
+  i2v: [
+    "Gentle camera push in, hair and clothing swaying softly in a warm breeze",
+    "Clouds drifting slowly across the sky while water ripples in the foreground",
+    "Subtle flickering candlelight and rising warm dust motes in the air",
+    "Slow cinematic parallax pan from left to right with natural depth of field",
+  ],
+};
+
+const formatElapsed = (ms: number) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return m > 0 ? `${m}m ${rem.toString().padStart(2, "0")}s` : `${rem}s`;
+};
 const QUALITY: Record<Quality, string> = { fast: "Fast", standard: "Standard", best: "Best" };
 
 type Body = {
@@ -25,6 +50,10 @@ type Body = {
   seed?: number;
   steps?: number;
   cfg?: number;
+  frames?: number;
+  fps?: number;
+  init_image?: string;
+  has_init_image?: boolean;
   negative_prompt?: string;
 };
 // GET /api/v1/jobs/{id}: jobs.view() plus seed and data once done.
@@ -33,13 +62,14 @@ type JobView = {
   status: "queued" | "running" | "done" | "failed" | "cancelled";
   queue_position: number;
   progress: number;
+  current_node?: string | null;
   elapsed_ms: number | null;
   steps?: number | null; // the steps it ran, for time per step
   error: { code: string; message: string } | null;
   seed?: number | null;
-  data?: { b64_json?: string }[];
+  data?: { b64_json?: string; mime_type?: string | null; media_type?: "image" | "video" | null }[];
 };
-/** One prompt and the image it made, persisted by the host in SQLite. */
+/** One prompt and the image or video it made, persisted by the host in SQLite. */
 type Turn = Omit<JobView, "data"> & {
   chat?: string;
   body: Body;
@@ -49,8 +79,16 @@ type Turn = Omit<JobView, "data"> & {
   w: number;
   h: number;
   created: number;
-  image?: string; // base64 PNG
+  image?: string; // base64 PNG/MP4
+  mime_type?: string | null;
+  media_type?: "image" | "video" | null;
   preview?: string; // base64 JPEG while sampling; never stored
+};
+const mediaOf = (t: { mime_type?: string | null; media_type?: "image" | "video" | null; body?: { frames?: number } }) => {
+  const mime = t.mime_type || (t.media_type === "video" || t.body?.frames != null ? "video/mp4" : "image/png");
+  const isVideo = mime.startsWith("video/");
+  const ext = mime === "video/mp4" ? "mp4" : mime === "video/webm" ? "webm" : mime === "image/gif" ? "gif" : "png";
+  return { mime, isVideo, ext };
 };
 // Mirrors Chats.list_chats() in host/app/chats.py.
 type ChatSummary = {
@@ -137,6 +175,7 @@ export default function Generate({ phone }: { phone?: boolean }) {
   const [fits, setFits] = useState<Record<string, Fit>>({});
   const [loadedModel, setLoadedModel] = useState<string | null>(null);
   const [styles, setStyles] = useState<Listed[]>([]);
+  const [mode, setMode] = useState<GenMode>("image");
   const [modelId, setModelId] = useState("");
   const [styleId, setStyleId] = useState("");
   const [shape, setShape] = useState(""); // "": the style's shape, else the model's default
@@ -144,10 +183,17 @@ export default function Generate({ phone }: { phone?: boolean }) {
   const [seed, setSeed] = useState("");
   const [steps, setSteps] = useState("");
   const [cfg, setCfg] = useState("");
+  const [frames, setFrames] = useState("");
+  const [fps, setFps] = useState("");
+  const [initImage, setInitImage] = useState("");
+  const [dragOver, setDragOver] = useState(false);
   const [negative, setNegative] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [panel, setPanel] = useState<"" | "style" | "more">(""); // the drawer open above the prompt
+  const [panel, setPanel] = useState<"" | "plus" | "model" | "style" | "more">(""); // drawer open inside the composer
+  const [moreTab, setMoreTab] = useState<"format" | "advanced" | "profiles">("format");
+  const fileInput = useRef<HTMLInputElement>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [now, setNow] = useState(() => Date.now());
   const [chatList, setChatList] = useState<ChatSummary[]>([]);
   const [chatQuery, setChatQuery] = useState("");
   const [editing, setEditing] = useState<{ style: Style; fresh: boolean } | null>(null);
@@ -157,10 +203,12 @@ export default function Generate({ phone }: { phone?: boolean }) {
   const [sheet, setSheet] = useState(false); // the history, on narrow screens
   const [chatId, setChatId] = useState(newChat);
   const [side, setSide] = useState<"chats" | "images">("chats");
+  const [historyRev, setHistoryRev] = useState(0);
   const live = useRef(turns);
   live.current = turns;
   const chatIdRef = useRef(chatId);
   chatIdRef.current = chatId;
+  const lastByMode = useRef<Partial<Record<GenMode, string>>>({});
   const box = useRef<HTMLTextAreaElement>(null);
   const composer = useRef<HTMLDivElement>(null);
 
@@ -198,7 +246,13 @@ export default function Generate({ phone }: { phone?: boolean }) {
       setChatId(c.id);
       setTurns(c.turns);
       const list = availableModels ?? models;
-      if (c.model && list.some((m) => m.id === c.model)) setModelId(c.model);
+      if (c.model) {
+        const matched = list.find((m) => m.id === c.model);
+        if (matched) {
+          setModelId(c.model);
+          setMode(modeOf(matched));
+        }
+      }
       for (const t of c.turns.filter((x) => !finished(x)))
         api<JobView>(`/api/v1/jobs/${t.id}`).then(
           ({ data, ...v }) => merge(t.id, { ...v, image: data?.[0]?.b64_json }),
@@ -222,8 +276,14 @@ export default function Generate({ phone }: { phone?: boolean }) {
         // Chat only lists models ready to run right now (installed local models, imported workflows, or cloud/remote models).
         const usable = r.models.filter((m) => m.available !== false);
         setModels(usable);
-        const wanted = tryPrefill?.model && usable.some((m) => m.id === tryPrefill.model) ? tryPrefill.model : "";
-        setModelId((id) => wanted || (id && usable.some((m) => m.id === id) ? id : usable[0]?.id || ""));
+        const wanted = tryPrefill?.model ? usable.find((m) => m.id === tryPrefill.model) : undefined;
+        const firstId = wanted?.id || usable[0]?.id || "";
+        setModelId((id) => {
+          const picked = wanted?.id || (id && usable.some((m) => m.id === id) ? id : firstId);
+          const m = usable.find((x) => x.id === picked);
+          if (m) setMode(modeOf(m));
+          return picked;
+        });
         if (tryPrefill?.prompt) setPrompt(tryPrefill.prompt);
         return usable;
       },
@@ -274,7 +334,12 @@ export default function Generate({ phone }: { phone?: boolean }) {
   const refresh = (id: string) =>
     api<JobView>(`/api/v1/jobs/${id}`).then(
       ({ data, ...v }) => {
-        merge(id, { ...v, image: data?.[0]?.b64_json });
+        merge(id, {
+          ...v,
+          image: data?.[0]?.b64_json,
+          mime_type: data?.[0]?.mime_type,
+          media_type: data?.[0]?.media_type,
+        });
         if (finished(v)) loadChats();
       },
       () => {},
@@ -300,6 +365,7 @@ export default function Generate({ phone }: { phone?: boolean }) {
     [],
   );
 
+  const modeModels = models.filter((m) => modeOf(m) === mode);
   const model = models.find((m) => m.id === modelId);
   const usable = styles.filter((s) => !s.models || s.models.includes(modelId));
   const style = usable.find((s) => s.id === styleId);
@@ -307,16 +373,87 @@ export default function Generate({ phone }: { phone?: boolean }) {
   const preset = quality ? model?.quality[quality] : undefined;
   const [minSteps, maxSteps] = model?.limits.steps ?? [];
   const [minCfg, maxCfg] = model?.limits.cfg ?? [];
-  const pickModel = (id: string) => {
-    setModelId(id);
+  const [minFrames, maxFrames] = model?.limits.frames ?? [];
+  const [minFps, maxFps] = model?.limits.fps ?? [];
+
+  const resetModelParams = (clearInit: boolean) => {
     setShape("");
     setQuality("");
     setSteps("");
     setCfg("");
+    setFrames("");
+    setFps("");
+    if (clearInit) setInitImage("");
+  };
+
+  const pickModel = (id: string) => {
+    const chosen = models.find((m) => m.id === id);
+    if (chosen) {
+      const mMode = modeOf(chosen);
+      setMode(mMode);
+      lastByMode.current[mMode] = id;
+    }
+    setModelId(id);
+    resetModelParams(!chosen?.limits.supports_init_image);
+    setPanel((p) => (p === "model" ? "" : p));
     if (chatList.some((c) => c.id === chatIdRef.current)) {
       api(`/api/v1/chats/${chatIdRef.current}`, { method: "PATCH", body: JSON.stringify({ model: id }) })
         .then(() => loadChats(), () => {});
     }
+  };
+
+  const switchMode = (nextMode: GenMode) => {
+    setMode(nextMode);
+    setPanel("");
+    const pool = models.filter((m) => modeOf(m) === nextMode);
+    const remembered = lastByMode.current[nextMode];
+    const target = pool.find((m) => m.id === remembered) ?? pool[0];
+    if (target) {
+      setModelId(target.id);
+      lastByMode.current[nextMode] = target.id;
+    } else {
+      setModelId("");
+    }
+    resetModelParams(nextMode !== "i2v");
+  };
+
+  const readImageFile = (file: File) => {
+    if (!file.type.startsWith("image/")) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== "string") return;
+      if (!model?.limits.supports_init_image) {
+        const i2vModel = models.find((m) => m.limits.supports_init_image);
+        if (!i2vModel) {
+          setError("Install an Image → Video model on the Models page to animate images.");
+          return;
+        }
+        setMode("i2v");
+        setModelId(i2vModel.id);
+        lastByMode.current.i2v = i2vModel.id;
+        resetModelParams(false);
+      }
+      setInitImage(reader.result);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const animateWithImage = (dataUrl: string, seedPrompt?: string) => {
+    const i2vPool = models.filter((m) => modeOf(m) === "i2v");
+    const target = i2vPool.find((m) => m.id === lastByMode.current.i2v) ?? i2vPool[0];
+    if (!target) {
+      setError("No Image → Video model is installed yet. Download LTX-Video Distilled (I2V) or Wan 2.1 I2V on Models.");
+      return;
+    }
+    setMode("i2v");
+    setModelId(target.id);
+    lastByMode.current.i2v = target.id;
+    resetModelParams(false);
+    setInitImage(dataUrl);
+    if (seedPrompt && !prompt.trim()) setPrompt(seedPrompt);
+    setSheet(false);
+    box.current?.focus();
+    toEnd("smooth");
   };
 
   const send = (body: Body, m: Model, styleName: string, shapeName: string) => {
@@ -341,6 +478,10 @@ export default function Generate({ phone }: { phone?: boolean }) {
   const submit = (e?: FormEvent) => {
     e?.preventDefault();
     if (!model || !prompt.trim()) return;
+    if (model.limits.requires_init_image && !initImage) {
+      setError(`${model.name} requires a starting image. Attach a first frame first.`);
+      return;
+    }
     const size = shape && model.limits.sizes[shape];
     const num = (v: string) => (v === "" ? undefined : Number(v));
     send(
@@ -353,6 +494,9 @@ export default function Generate({ phone }: { phone?: boolean }) {
         seed: num(seed),
         steps: num(steps),
         cfg: num(cfg),
+        frames: num(frames),
+        fps: num(fps),
+        init_image: initImage || undefined,
         negative_prompt: negative.trim() || undefined,
       },
       model,
@@ -383,7 +527,12 @@ export default function Generate({ phone }: { phone?: boolean }) {
   };
   const edit = (t: Turn) => {
     setPrompt(t.body.prompt);
-    if (models.some((m) => m.id === t.body.model)) setModelId(t.body.model);
+    const chosen = models.find((m) => m.id === t.body.model);
+    if (chosen) {
+      setModelId(chosen.id);
+      setMode(modeOf(chosen));
+      lastByMode.current[modeOf(chosen)] = chosen.id;
+    }
     setStyleId(t.body.style ?? "");
     setShape(t.shape);
     box.current?.focus();
@@ -395,9 +544,19 @@ export default function Generate({ phone }: { phone?: boolean }) {
     const sized = Object.entries(m?.limits.sizes ?? {}).find(([, [w, ht]]) => w === h.width && ht === h.height);
     return {
       id: h.id, status: "done", queue_position: 0, progress: 1, elapsed_ms: h.elapsed_ms, steps: h.steps, error: null, seed: h.seed,
-      body: { prompt: h.prompt, model: h.model, style: h.style ?? undefined, steps: h.steps ?? undefined, cfg: h.cfg ?? undefined, negative_prompt: h.negative ?? undefined },
+      body: {
+        prompt: h.prompt,
+        model: h.model,
+        style: h.style ?? undefined,
+        steps: h.steps ?? undefined,
+        cfg: h.cfg ?? undefined,
+        frames: h.frames ?? undefined,
+        fps: h.fps ?? undefined,
+        negative_prompt: h.negative ?? undefined,
+      },
       modelName: m?.name ?? h.model, styleName: styles.find((s) => s.id === h.style)?.name ?? h.style ?? "", shape: sized?.[0] ?? "",
       w: h.width ?? 1, h: h.height ?? 1, created: h.created * 1000, image,
+      mime_type: h.mime_type, media_type: h.media_type,
     };
   };
   const reuse = (h: HistoryItem) => {
@@ -405,18 +564,29 @@ export default function Generate({ phone }: { phone?: boolean }) {
     edit(t);
     setSteps(t.body.steps?.toString() ?? "");
     setCfg(t.body.cfg?.toString() ?? "");
+    setFrames(t.body.frames?.toString() ?? "");
+    setFps(t.body.fps?.toString() ?? "");
     setNegative(t.body.negative_prompt ?? "");
     setSeed(h.seed?.toString() ?? "");
     setSheet(false);
   };
-  const made = turns.filter((t) => t.status === "done").length; // refreshes the history as images finish
+  const made = turns.filter((t) => t.status === "done").length; // refreshes the history as generations finish
+  const runningAny = turns.some((t) => !finished(t));
+  useEffect(() => {
+    if (!runningAny) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [runningAny]);
+
   const history = (
     <History
-      refresh={made}
+      refresh={made + historyRev}
       names={(h) => { const t = fromHistory(h); return { model: t.modelName, style: t.styleName }; }}
       onOpen={(h, image) => setFull(fromHistory(h, image))}
       onUse={reuse}
       onAgain={(h) => (setSheet(false), again(fromHistory(h)))}
+      onAnimate={(h, b64) => animateWithImage(`data:${h.mime_type || "image/png"};base64,${b64}`, h.prompt)}
     />
   );
 
@@ -447,7 +617,7 @@ export default function Generate({ phone }: { phone?: boolean }) {
       (e) => setError(e.message),
     );
   const deleteChat = (id: string, title: string) =>
-    confirm.ask({ title: "Delete this chat?", body: `"${title}" goes from Glint Studio. Its images stay under Images.`, action: "Delete chat" }).then((ok) => {
+    confirm.ask({ title: "Delete this chat?", body: `"${title}" goes from Glint Studio. Saved items stay in Gallery.`, action: "Delete chat" }).then((ok) => {
       if (!ok) return;
       api(`/api/v1/chats/${id}`, { method: "DELETE" }).then(() => {
         loadChats();
@@ -455,16 +625,20 @@ export default function Generate({ phone }: { phone?: boolean }) {
       }, (e) => setError(e.message));
     });
   const deleteAll = () =>
-    confirm.ask({ title: "Delete all chats?", body: "Every chat goes from Glint Studio. The images stay under Images.", action: "Delete all" }).then((ok) => {
+    confirm.ask({ title: "Delete all chats and images?", body: "Every chat and generated image goes from Glint Studio.", action: "Delete all" }).then((ok) => {
       if (!ok) return;
-      api("/api/v1/chats", { method: "DELETE" }).then(() => {
+      Promise.all([
+        api("/api/v1/chats", { method: "DELETE" }),
+        api("/api/v1/history", { method: "DELETE" }),
+      ]).then(() => {
         setChatList([]);
+        setHistoryRev((n) => n + 1);
         startChat();
       }, (e) => setError(e.message));
     });
   const past = (
     <>
-      <Tabs label="History" value={side} onChange={setSide} options={[["chats", "Chats"], ["images", "Images"]]} />
+      <Tabs label="History" value={side} onChange={setSide} options={[["chats", "Chats"], ["images", "Gallery"]]} />
       {side === "chats" ? (
         <Chats
           chats={chatList}
@@ -512,10 +686,18 @@ export default function Generate({ phone }: { phone?: boolean }) {
         <div className="chat-log" aria-live="polite">
           {shown.length === 0 ? (
             <div className="hello">
-              <p className="hello-title">What should we make?</p>
-              <p className="muted">Describe an image. Each message makes a new one, on this computer.</p>
+              <p className="hello-title">
+                {mode === "i2v" ? "Animate any image" : mode === "t2v" ? "Generate a video" : "What should we make?"}
+              </p>
+              <p className="muted">
+                {mode === "i2v"
+                  ? "Attach or drop a starting frame, then describe the motion."
+                  : mode === "t2v"
+                    ? "Describe a scene in motion to generate an MP4 clip."
+                    : "Describe an image or video. Each message creates a new one on this computer."}
+              </p>
               <div className="examples">
-                {EXAMPLES.map((x) => (
+                {EXAMPLES_BY_MODE[mode].map((x) => (
                   <button key={x} type="button" className="example" onClick={() => (setPrompt(x), box.current?.focus())}>
                     {x}
                   </button>
@@ -523,13 +705,163 @@ export default function Generate({ phone }: { phone?: boolean }) {
               </div>
             </div>
           ) : (
-            shown.map((t) => <TurnView key={t.id} t={t} onCancel={cancel} onAgain={again} onEdit={edit} onFull={setFull} />)
+            shown.map((t) => (
+              <TurnView
+                key={t.id}
+                t={t}
+                now={now}
+                onCancel={cancel}
+                onAgain={again}
+                onEdit={edit}
+                onFull={setFull}
+                onAnimate={models.some((m) => modeOf(m) === "i2v") ? (turn) => turn.image && animateWithImage(`data:${mediaOf(turn).mime};base64,${turn.image}`, turn.body.prompt) : undefined}
+              />
+            ))
           )}
         </div>
 
         <form className="dock" onSubmit={submit}>
           {error && <Alert>{error}</Alert>}
-          <div className="composer" ref={composer}>
+          <input
+            ref={fileInput}
+            type="file"
+            accept="image/*"
+            className="sr-only"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) readImageFile(f);
+              e.target.value = "";
+            }}
+          />
+          <div
+            className={dragOver ? "composer drag" : "composer"}
+            ref={composer}
+            onDragOver={(e: DragEvent<HTMLDivElement>) => {
+              if (e.dataTransfer.types.includes("Files")) {
+                e.preventDefault();
+                setDragOver(true);
+              }
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e: DragEvent<HTMLDivElement>) => {
+              e.preventDefault();
+              setDragOver(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file) readImageFile(file);
+            }}
+            onPaste={(e: ClipboardEvent<HTMLDivElement>) => {
+              const item = Array.from(e.clipboardData?.items ?? []).find((x) => x.type.startsWith("image/"));
+              const file = item?.getAsFile();
+              if (file) {
+                e.preventDefault();
+                readImageFile(file);
+              }
+            }}
+          >
+            {panel === "plus" && (
+              <div className="composer-pop left" role="menu" aria-label="Create options">
+                <div className="plus-menu-group">
+                  <button
+                    type="button"
+                    className="plus-item"
+                    role="menuitem"
+                    onClick={() => (setPanel(""), fileInput.current?.click())}
+                  >
+                    <Icon name="image" size={16} />
+                    <span>{initImage ? "Replace starting frame" : "Upload starting frame"}</span>
+                  </button>
+                </div>
+                <div className="plus-menu-sep" />
+                <div className="plus-menu-group">
+                  <span className="plus-menu-head">Mode</span>
+                  {(
+                    [
+                      ["image", "Create image", "image"],
+                      ["t2v", "Text → Video", "film"],
+                      ["i2v", "Image → Video", "bolt"],
+                    ] as const
+                  ).map(([id, label, icon]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={mode === id ? "plus-item on" : "plus-item"}
+                      role="menuitemradio"
+                      aria-checked={mode === id}
+                      onClick={() => (switchMode(id), setPanel(""))}
+                    >
+                      <Icon name={icon} size={16} />
+                      <span>{label}</span>
+                      {mode === id && <Icon name="check" size={14} className="plus-check" />}
+                    </button>
+                  ))}
+                </div>
+                <div className="plus-menu-sep" />
+                <div className="plus-menu-group">
+                  <button type="button" className="plus-item" role="menuitem" onClick={() => setPanel("style")}>
+                    <Icon name="palette" size={16} />
+                    <span>Style preset…</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="plus-item"
+                    role="menuitem"
+                    onClick={() => (setMoreTab("format"), setPanel("more"))}
+                  >
+                    <Icon name="sliders" size={16} />
+                    <span>Options & advanced…</span>
+                  </button>
+                </div>
+              </div>
+            )}
+            {panel === "model" && (
+              <div className="composer-pop right" role="listbox" aria-label="Models">
+                {modeModels.length > 0 ? (
+                  modeModels.map((m) => {
+                    const active = m.id === modelId;
+                    const mark =
+                      loadedModel === m.id
+                        ? "In memory"
+                        : m.cloud
+                          ? "Cloud"
+                          : fits[m.id] === "great"
+                            ? "Runs great"
+                            : fits[m.id] === "slow"
+                              ? "Runs slow"
+                              : fits[m.id] === "wont_fit"
+                                ? "Won't fit"
+                                : "";
+                    const spec = [
+                      m.defaults.steps ? `${m.defaults.steps} steps` : null,
+                      m.defaults.frames ? `${m.defaults.frames}f @ ${m.defaults.fps ?? 16} fps` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        className={active ? "model-opt on" : "model-opt"}
+                        onClick={() => pickModel(m.id)}
+                      >
+                        <Icon name={m.cloud ? "globe" : m.media_type === "video" ? "film" : "cpu"} size={16} />
+                        <span className="model-opt-main">
+                          <strong>{m.name}</strong>
+                          {spec && <span className="muted small num">{spec}</span>}
+                        </span>
+                        {mark && <span className="tag">{mark}</span>}
+                      </button>
+                    );
+                  })
+                ) : (
+                  <p className="muted small" style={{ margin: "6px 8px" }}>
+                    No {mode === "i2v" ? "Image → Video" : mode === "t2v" ? "Text → Video" : "Image"} models available yet.{" "}
+                    {!phone && <a href="#models">Download on Models →</a>}
+                  </p>
+                )}
+              </div>
+            )}
             <div className={panel === "style" ? "drawer open" : "drawer"} inert={panel !== "style"}>
               <div>
                 <StyleTiles
@@ -545,66 +877,178 @@ export default function Generate({ phone }: { phone?: boolean }) {
               <div>
                 {model && (
                   <div className="more-panel form">
-                    {!phone && <Profiles current={current} onApply={apply} />}
-                    <div className="two">
-                      {qualities.length > 0 && (
+                    <div className="more-tabs-head">
+                      <Tabs
+                        label="Settings section"
+                        value={moreTab}
+                        onChange={setMoreTab}
+                        options={
+                          phone
+                            ? [
+                                ["format", "Format"],
+                                ["advanced", "Advanced"],
+                              ]
+                            : [
+                                ["format", "Format"],
+                                ["advanced", "Advanced"],
+                                ["profiles", "Profiles"],
+                              ]
+                        }
+                      />
+                    </div>
+                    {moreTab === "profiles" && !phone ? (
+                      <Profiles current={current} onApply={apply} />
+                    ) : moreTab === "format" ? (
+                      <div className="two">
                         <label>
-                          Quality
-                          <select value={quality} onChange={(e) => setQuality(e.target.value as Quality | "")}>
-                            <option value="">Default</option>
-                            {qualities.map((q) => (
-                              <option key={q} value={q}>
-                                {QUALITY[q]}
+                          Shape
+                          <select value={shape} onChange={(e) => setShape(e.target.value)}>
+                            <option value="">{style?.overrides.shape ? `Style's (${style.overrides.shape})` : "Default shape"}</option>
+                            {Object.entries(model.limits.sizes).map(([name, [w, h]]) => (
+                              <option key={name} value={name}>
+                                {name[0].toUpperCase() + name.slice(1)} · {w}×{h}
                               </option>
                             ))}
                           </select>
                         </label>
-                      )}
-                      {model.limits.supports_seed && (
-                        <label>
-                          Variation number
-                          <input type="number" min={0} value={seed} placeholder="Random" onChange={(e) => setSeed(e.target.value)} />
-                        </label>
-                      )}
-                      {model.limits.steps && (
-                        <label>
-                          Steps ({minSteps}–{maxSteps})
-                          <input
-                            type="number"
-                            min={minSteps}
-                            max={maxSteps}
-                            value={steps}
-                            placeholder={`Auto (${preset?.steps ?? model.defaults.steps ?? "model's"})`}
-                            onChange={(e) => setSteps(e.target.value)}
-                          />
-                        </label>
-                      )}
-                      {model.limits.cfg && (
-                        <label>
-                          CFG ({minCfg}–{maxCfg})
-                          <input
-                            type="number"
-                            min={minCfg}
-                            max={maxCfg}
-                            step={0.1}
-                            value={cfg}
-                            placeholder={`Auto (${preset?.cfg ?? model.defaults.cfg ?? "model's"})`}
-                            onChange={(e) => setCfg(e.target.value)}
-                          />
-                        </label>
-                      )}
-                    </div>
-                    {model.limits.supports_negative && (
-                      <label>
-                        Negative prompt
-                        <textarea value={negative} onChange={(e) => setNegative(e.target.value)} rows={2} maxLength={4000} />
-                        <span className="help">Added to the model's and the style's, never replacing them</span>
-                      </label>
+                        {qualities.length > 0 && (
+                          <label>
+                            Quality
+                            <select value={quality} onChange={(e) => setQuality(e.target.value as Quality | "")}>
+                              <option value="">Default</option>
+                              {qualities.map((q) => (
+                                <option key={q} value={q}>
+                                  {QUALITY[q]}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+                        {model.limits.frames && (() => {
+                          const [lo, hi] = model.limits.frames;
+                          const activeFps = Number(fps) || model.defaults.fps || 16;
+                          const presets = [25, 33, 49, 73, 97].filter((f) => f >= lo && f <= hi);
+                          if (!presets.includes(model.defaults.frames ?? 0) && model.defaults.frames) presets.unshift(model.defaults.frames);
+                          const opts = [...new Set(presets)].sort((a, b) => a - b);
+                          return (
+                            <label>
+                              Clip length
+                              <select value={frames} onChange={(e) => setFrames(e.target.value)}>
+                                <option value="">
+                                  Default · {(model.defaults.frames ?? opts[0])}f ({((model.defaults.frames ?? opts[0]) / activeFps).toFixed(1)}s)
+                                </option>
+                                {opts.map((f) => (
+                                  <option key={f} value={String(f)}>
+                                    {f}f · {(f / activeFps).toFixed(1)}s
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          );
+                        })()}
+                        {model.limits.fps && (
+                          <label>
+                            FPS ({minFps}–{maxFps})
+                            <input
+                              type="number"
+                              min={minFps}
+                              max={maxFps}
+                              value={fps}
+                              placeholder={`Auto (${preset?.fps ?? model.defaults.fps ?? "model's"})`}
+                              onChange={(e) => setFps(e.target.value)}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="two">
+                          {model.limits.supports_seed && (
+                            <label>
+                              Variation number
+                              <input type="number" min={0} value={seed} placeholder="Random" onChange={(e) => setSeed(e.target.value)} />
+                            </label>
+                          )}
+                          {model.limits.steps && (
+                            <label>
+                              Steps ({minSteps}–{maxSteps})
+                              <input
+                                type="number"
+                                min={minSteps}
+                                max={maxSteps}
+                                value={steps}
+                                placeholder={`Auto (${preset?.steps ?? model.defaults.steps ?? "model's"})`}
+                                onChange={(e) => setSteps(e.target.value)}
+                              />
+                            </label>
+                          )}
+                          {model.limits.cfg && (
+                            <label>
+                              CFG ({minCfg}–{maxCfg})
+                              <input
+                                type="number"
+                                min={minCfg}
+                                max={maxCfg}
+                                step={0.1}
+                                value={cfg}
+                                placeholder={`Auto (${preset?.cfg ?? model.defaults.cfg ?? "model's"})`}
+                                onChange={(e) => setCfg(e.target.value)}
+                              />
+                            </label>
+                          )}
+                          {model.limits.frames && (
+                            <label>
+                              Exact frames ({minFrames}–{maxFrames})
+                              <input
+                                type="number"
+                                min={minFrames}
+                                max={maxFrames}
+                                value={frames}
+                                placeholder={`Auto (${preset?.frames ?? model.defaults.frames ?? "model's"})`}
+                                onChange={(e) => setFrames(e.target.value)}
+                              />
+                            </label>
+                          )}
+                        </div>
+                        {model.limits.supports_negative && (
+                          <label>
+                            Negative prompt
+                            <textarea value={negative} onChange={(e) => setNegative(e.target.value)} rows={2} maxLength={4000} />
+                            <span className="help">Added to the model's and the style's, never replacing them</span>
+                          </label>
+                        )}
+                      </>
                     )}
                   </div>
                 )}
               </div>
             </div>
+            {model?.limits.supports_init_image && (
+              <div className={initImage ? "frame-drop set" : "frame-drop"}>
+                {initImage ? (
+                  <>
+                    <img className="frame-drop-thumb" src={initImage} alt="First frame preview" />
+                    <div className="frame-drop-meta">
+                      <strong>Starting frame attached</strong>
+                      <span className="muted small">Drop or paste a new image to replace</span>
+                    </div>
+                    <div className="frame-drop-acts">
+                      <button type="button" className="ghost small" onClick={() => fileInput.current?.click()}>
+                        Replace
+                      </button>
+                      <button type="button" className="ghost small" onClick={() => setInitImage("")}>
+                        Clear
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <button type="button" className="frame-drop-empty" onClick={() => fileInput.current?.click()}>
+                    <Icon name="image" size={16} />
+                    <span>Upload, drop, or paste a starting image</span>
+                  </button>
+                )}
+              </div>
+            )}
             <textarea
               ref={box}
               className="prompt"
@@ -613,77 +1057,97 @@ export default function Generate({ phone }: { phone?: boolean }) {
               onKeyDown={onKey}
               rows={1}
               maxLength={4000}
-              aria-label="Describe the image"
-              placeholder={style ? `Describe the image · ${style.name}` : "Describe the image"}
+              aria-label={model?.media_type === "video" ? "Describe the video" : "Describe the image"}
+              placeholder={
+                model?.media_type === "video"
+                  ? mode === "i2v"
+                    ? "Describe the motion from this image"
+                    : style
+                      ? `Describe the video · ${style.name}`
+                      : "Describe the video"
+                  : style
+                    ? `Describe the image · ${style.name}`
+                    : "Describe the image"
+              }
             />
             <div className="composer-row">
-              {models.length > 0 ? (
-                <label className="pill">
-                  <Icon name={model?.cloud ? "globe" : "cpu"} size={16} />
-                  <span className="sr-only">Model</span>
-                  <select value={modelId} onChange={(e) => pickModel(e.target.value)}>
-                    {models.map((m) => {
-                      const mark =
-                        loadedModel === m.id
-                          ? " · in memory"
-                          : m.cloud
-                            ? " · cloud"
-                            : fits[m.id] === "great"
-                              ? " · great fit"
-                              : fits[m.id] === "slow"
-                                ? " · slow"
-                                : fits[m.id] === "wont_fit"
-                                  ? " · won't fit"
-                                  : "";
-                      return (
-                        <option key={m.id} value={m.id}>
-                          {m.name}
-                          {mark}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </label>
-              ) : (
-                !phone && (
-                  <a className="pill" href="#models">
-                    <Icon name="box" size={16} />
-                    Install a model
-                  </a>
-                )
-              )}
-              <button type="button" className={panel === "style" ? "pill on" : "pill"} aria-expanded={panel === "style"} aria-label={`Style: ${style?.name ?? "None"}`} onClick={() => setPanel(panel === "style" ? "" : "style")}>
-                {style && thumbOf(style) ? <img className="pill-art" src={thumbOf(style)} alt="" /> : <Icon name={style ? iconOr(style.icon) : "palette"} size={16} />}
+              <button
+                type="button"
+                className={panel === "plus" ? "plus-trigger on" : "plus-trigger"}
+                aria-expanded={panel === "plus"}
+                aria-label="Mode and upload menu"
+                title="Mode & upload"
+                onClick={() => setPanel(panel === "plus" ? "" : "plus")}
+              >
+                <Icon name={panel === "plus" ? "x" : "plus"} size={18} />
+              </button>
+              <button
+                type="button"
+                className={panel === "more" ? "pill on" : "pill"}
+                aria-expanded={panel === "more"}
+                aria-label="Format and advanced options"
+                onClick={() => setPanel(panel === "more" ? "" : "more")}
+              >
+                <Icon name="sliders" size={15} />
+                <span className="pill-name">
+                  {[shape ? shape[0].toUpperCase() + shape.slice(1) : "", frames ? `${frames}f` : "", quality ? QUALITY[quality] : ""]
+                    .filter(Boolean)
+                    .join(" · ") || "Options"}
+                </span>
+              </button>
+              <button
+                type="button"
+                className={panel === "style" || style ? "pill on" : "pill"}
+                aria-expanded={panel === "style"}
+                aria-label={`Style: ${style?.name ?? "None"}`}
+                onClick={() => setPanel(panel === "style" ? "" : "style")}
+              >
+                {style && thumbOf(style) ? <img className="pill-art" src={thumbOf(style)} alt="" /> : <Icon name={style ? iconOr(style.icon) : "palette"} size={15} />}
                 <span className="pill-name">{style?.name ?? "Style"}</span>
-                <Icon name="chevron" size={14} className="chev" />
               </button>
-              {model && (
-                <label className="pill">
-                  <Icon name="square" size={16} />
-                  <span className="sr-only">Shape</span>
-                  <select value={shape} onChange={(e) => setShape(e.target.value)}>
-                    <option value="">{style?.overrides.shape ? `Style's (${style.overrides.shape})` : "Default shape"}</option>
-                    {Object.entries(model.limits.sizes).map(([name, [w, h]]) => (
-                      <option key={name} value={name}>
-                        {name[0].toUpperCase() + name.slice(1)} · {w}×{h}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              {mode !== "image" && (
+                <button
+                  type="button"
+                  className="pill on"
+                  title="Switch mode"
+                  onClick={() => setPanel(panel === "plus" ? "" : "plus")}
+                >
+                  <Icon name={mode === "i2v" ? "bolt" : "film"} size={14} />
+                  <span className="pill-name">{mode === "i2v" ? "Image → Video" : "Text → Video"}</span>
+                </button>
               )}
-              <button type="button" className={panel === "more" ? "pill on" : "pill"} aria-expanded={panel === "more"} aria-label="More settings" onClick={() => setPanel(panel === "more" ? "" : "more")}>
-                <Icon name="sliders" size={16} />
-                <span className="pill-name">More</span>
-              </button>
-              <button type="submit" className="send" aria-label="Generate" disabled={!model || !prompt.trim()}>
-                <Icon name="up" size={20} />
-              </button>
+              <div className="composer-right">
+                {modeModels.length > 0 ? (
+                  <button
+                    type="button"
+                    className={panel === "model" ? "model-trigger on" : "model-trigger"}
+                    aria-expanded={panel === "model"}
+                    aria-label={`Model: ${model?.name ?? "Select model"}`}
+                    onClick={() => setPanel(panel === "model" ? "" : "model")}
+                  >
+                    <span className="model-trigger-name">{model?.name ?? "Select model"}</span>
+                    <Icon name="chevron" size={14} className="chev" />
+                  </button>
+                ) : (
+                  !phone && (
+                    <a className="model-trigger" href="#models">
+                      {mode === "i2v" ? "Get I2V model" : mode === "t2v" ? "Get Video model" : "Install model"}
+                    </a>
+                  )
+                )}
+                <button type="submit" className="send" aria-label="Generate" disabled={!model || !prompt.trim() || (!!model.limits.requires_init_image && !initImage)}>
+                  <Icon name="up" size={20} />
+                </button>
+              </div>
             </div>
-            {!phone && model && !model.cloud && loadedModel !== model.id && (
+            {model?.limits.requires_init_image && !initImage && (
+              <span className="composer-note">Attach a starting image with First frame to animate it.</span>
+            )}
+            {!phone && model && !model.cloud && loadedModel !== model.id && !(model.limits.requires_init_image && !initImage) && (
               <span className="composer-note">
                 {loadedModel
                   ? `Will load ${model.name} into memory first.`
-                  : "Will load into memory on your next image."}
+                  : "Will load into memory on your next generation."}
               </span>
             )}
           </div>
@@ -780,21 +1244,25 @@ function StyleTiles({
   );
 }
 
-/** One prompt (right) and its image forming in place (left). */
+/** One prompt (right) and its image or video forming in place (left). */
 function TurnView({
   t,
+  now,
   onCancel,
   onAgain,
   onEdit,
   onFull,
+  onAnimate,
 }: {
   t: Turn;
+  now: number;
   onCancel: (id: string) => void;
   onAgain: (t: Turn) => void;
   onEdit: (t: Turn) => void;
   onFull: (t: Turn) => void;
+  onAnimate?: (t: Turn) => void;
 }) {
-  const tags = [t.styleName, t.shape].filter(Boolean);
+  const tags = [t.body.has_init_image ? "Image → Video" : "", t.styleName, t.shape].filter(Boolean);
   const aurora = auroraFor(t.body.style);
   const frame = {
     aspectRatio: `${t.w} / ${t.h}`,
@@ -802,14 +1270,15 @@ function TurnView({
     "--p": t.progress,
     ...(aurora ? { "--aurora-a": aurora[0], "--aurora-b": aurora[1], "--aurora-c": aurora[2] } : {}),
   } as CSSProperties;
+  const elapsed = t.elapsed_ms ?? Math.max(0, now - t.created);
   const label =
     t.status === "queued"
       ? t.queue_position
         ? `Waiting · ${t.queue_position} ahead`
         : "Waiting"
       : t.progress > 0
-        ? `Generating · ${Math.round(t.progress * 100)}%`
-        : "Starting the engine…";
+        ? [t.current_node || "Generating", `${Math.round(t.progress * 100)}%`, formatElapsed(elapsed)].join(" · ")
+        : `Starting the engine… · ${formatElapsed(elapsed)}`;
   return (
     <article className="turn">
       <div className="you">
@@ -826,14 +1295,29 @@ function TurnView({
       </div>
       <div className="reply">
         {t.status === "done" && t.image ? (
-          <>
-            <button type="button" className="shot done" style={frame} onClick={() => onFull(t)} aria-label="Open full screen">
-              <img src={`data:image/png;base64,${t.image}`} alt={t.body.prompt} />
-            </button>
-            <div className="reply-bar">
-              <a className="button icon" href={`data:image/png;base64,${t.image}`} download={`glint-${t.seed ?? t.id}-1.png`} aria-label="Download" title="Download">
-                <Icon name="download" />
-              </a>
+          (() => {
+            const { mime, isVideo, ext } = mediaOf(t);
+            const src = `data:${mime};base64,${t.image}`;
+            return (
+              <>
+                {isVideo ? (
+                  <div className="shot done" style={frame}>
+                    <video src={src} controls playsInline loop muted autoPlay />
+                  </div>
+                ) : (
+                  <button type="button" className="shot done" style={frame} onClick={() => onFull(t)} aria-label="Open full screen">
+                    <img src={src} alt={t.body.prompt} />
+                  </button>
+                )}
+                <div className="reply-bar">
+                  <a className="button icon" href={src} download={`glint-${t.seed ?? t.id}-1.${ext}`} aria-label="Download" title="Download">
+                    <Icon name="download" />
+                  </a>
+                  {!isVideo && onAnimate && (
+                    <button type="button" className="icon" aria-label="Animate this image into a video" title="Animate (Image → Video)" onClick={() => onAnimate(t)}>
+                      <Icon name="film" />
+                    </button>
+                  )}
               <button type="button" className="icon" aria-label="Try again with a new variation" title="Try again" onClick={() => onAgain(t)}>
                 <Icon name="refresh" />
               </button>
@@ -843,13 +1327,22 @@ function TurnView({
               <button type="button" className="icon" aria-label="Full screen" title="Full screen" onClick={() => onFull(t)}>
                 <Icon name="maximize" />
               </button>
-              <span className="muted small num" title="Run time, and time per step (includes loading the model on a first run)">
-                {[t.modelName, secs(t.elapsed_ms), `${t.elapsed_ms != null && t.steps ? (t.elapsed_ms / 1000 / t.steps).toFixed(2) : "–"} s/step`, t.seed != null && `variation ${t.seed}`]
+              <span className="muted small num" title="Run time, resolution, and seed">
+                {[
+                  t.modelName,
+                  `${t.w}×${t.h}`,
+                  isVideo && t.body.frames ? `${t.body.frames}f${t.body.fps ? ` @ ${t.body.fps}fps` : ""}` : null,
+                  secs(t.elapsed_ms),
+                  t.elapsed_ms != null && t.steps ? `${(t.elapsed_ms / 1000 / t.steps).toFixed(2)} s/step` : null,
+                  t.seed != null && `variation ${t.seed}`,
+                ]
                   .filter(Boolean)
                   .join(" · ")}
               </span>
             </div>
           </>
+            );
+          })()
         ) : finished(t) ? (
           <div className="reply-note">
             <Icon name={t.status === "failed" ? "error" : "x"} size={16} />
@@ -878,16 +1371,22 @@ function TurnView({
   );
 }
 
-/** The image on its own, as large as the screen allows. Esc or a click closes it. */
+/** The image or video on its own, as large as the screen allows. Esc or a click closes it. */
 function Lightbox({ t, onClose }: { t: Turn; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = ref.current;
     if (d && !d.open) d.showModal();
   }, []);
+  const { mime, isVideo } = mediaOf(t);
+  const src = `data:${mime};base64,${t.image}`;
   return (
     <dialog ref={ref} className="lightbox" aria-label={t.body.prompt} onClose={onClose} onClick={() => ref.current?.close()}>
-      <img src={`data:image/png;base64,${t.image}`} alt={t.body.prompt} />
+      {isVideo ? (
+        <video src={src} controls playsInline loop autoPlay onClick={(e) => e.stopPropagation()} />
+      ) : (
+        <img src={src} alt={t.body.prompt} />
+      )}
       <button type="button" className="icon" aria-label="Close" autoFocus>
         <Icon name="x" />
       </button>
@@ -895,11 +1394,12 @@ function Lightbox({ t, onClose }: { t: Turn; onClose: () => void }) {
   );
 }
 
-const chatThumbs = new Map<string, Promise<string>>();
-function chatThumbOf(turnId: string): Promise<string> {
+type ChatThumbData = { b64_json: string; mime_type?: string; media_type?: "image" | "video" };
+const chatThumbs = new Map<string, Promise<ChatThumbData>>();
+function chatThumbOf(turnId: string): Promise<ChatThumbData> {
   let p = chatThumbs.get(turnId);
   if (!p) {
-    p = api<{ b64_json: string }>(`/api/v1/chats/image/${turnId}`).then((r) => r.b64_json);
+    p = api<ChatThumbData>(`/api/v1/chats/image/${turnId}`);
     p.catch(() => chatThumbs.delete(turnId));
     chatThumbs.set(turnId, p);
     if (chatThumbs.size > 60) chatThumbs.delete(chatThumbs.keys().next().value!);
@@ -908,7 +1408,7 @@ function chatThumbOf(turnId: string): Promise<string> {
 }
 
 function ChatThumb({ id }: { id: string }) {
-  const [src, setSrc] = useState<string>();
+  const [data, setData] = useState<ChatThumbData>();
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     const el = ref.current;
@@ -918,7 +1418,7 @@ function ChatThumb({ id }: { id: string }) {
       (entries) => {
         if (!entries[0].isIntersecting) return;
         io.disconnect();
-        chatThumbOf(id).then((b) => live && setSrc(b), () => {});
+        chatThumbOf(id).then((r) => live && setData(r), () => {});
       },
       { rootMargin: "160px" },
     );
@@ -928,7 +1428,18 @@ function ChatThumb({ id }: { id: string }) {
       io.disconnect();
     };
   }, [id]);
-  return <span ref={ref} className="thumb">{src && <img src={`data:image/png;base64,${src}`} alt="" />}</span>;
+  const mime = data?.mime_type || (data?.media_type === "video" ? "video/mp4" : "image/png");
+  const isVid = mime.startsWith("video/");
+  return (
+    <span ref={ref} className="thumb">
+      {data?.b64_json &&
+        (isVid ? (
+          <video src={`data:${mime};base64,${data.b64_json}`} muted playsInline preload="metadata" />
+        ) : (
+          <img src={`data:${mime};base64,${data.b64_json}`} alt="" />
+        ))}
+    </span>
+  );
 }
 
 /** Chats persisted on the host, newest first: search, rename, open, or delete one or all of them. */
@@ -998,7 +1509,7 @@ function Chats({
                       <span>
                         <span className="chat-title">{c.title}</span>
                         <span className="meta num">
-                          {c.count === 1 ? "1 image" : `${c.count} images`} · {new Date(c.updated).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
+                          {c.count === 1 ? "1 item" : `${c.count} items`} · {new Date(c.updated).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
                         </span>
                       </span>
                     </button>
