@@ -7,7 +7,7 @@
 </p>
 
 <h1 align="center">Glint Studio</h1>
-<p align="center"><b>Image generation on your own machine, set up for you</b><br>One installer for the engine, the models, the API and the public link, run from your menu bar.</p>
+<p align="center"><b>Image &amp; video generation on your own machine, set up for you</b><br>One installer for the engine, the models, the API and the public link, run from your menu bar.</p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0"></a>
@@ -29,10 +29,10 @@
 
 ---
 
-Glint Studio is a free, open-source desktop app for running image-generation models locally, the way
-LM Studio does for language models. It's for anyone who has tried to wire up ComfyUI, model files, an
-API bridge and a tunnel by hand and got stuck: one install sets up the whole stack, and no terminal or
-config file is needed.
+Glint Studio is a free, open-source desktop app for running image- and video-generation models locally,
+the way LM Studio does for language models. It's for anyone who has tried to wire up ComfyUI, model
+files, an API bridge and a tunnel by hand and got stuck: one install sets up the whole stack, and no
+terminal or config file is needed.
 
 > [!WARNING]
 > **Alpha.** Glint Studio works end to end on the machines it has been tested on, but expect rough
@@ -98,10 +98,11 @@ Needs Node 22+ and [Rust with the Tauri prerequisites](https://tauri.app/start/p
 
 ### Requirements
 
-- **For local images:** an NVIDIA GPU with 8 GB or more of VRAM, or an Apple Silicon Mac with 16 GB or
-  more of memory. Smaller machines can still use a cloud provider with their own key.
-- **Disk:** about 100 MB for cloud-only use; about 2 GB more for the local engine, plus 12 to 21 GB for
-  Z-Image Turbo depending on the variant.
+- **For local images and video:** an NVIDIA GPU with 6–8 GB or more of VRAM, or an Apple Silicon Mac
+  with 16 GB or more of memory (smaller machines can still run DreamShaper 8 LCM or use a cloud
+  provider with their own key).
+- **Disk:** about 100 MB for cloud-only use; about 2 GB more for the local engine, plus 2.1 GB
+  (DreamShaper 8 LCM) to 8–30 GB depending on the image or video model and variant.
 - An internet connection for the first-run setup and model downloads.
 
 ### Uninstall
@@ -158,26 +159,34 @@ and skips the parts that are already installed when you run it again.
 
 ### Fits your machine
 
-Glint Studio scans your GPU or Apple chip and says which models run great, slow or not at all. Each
-model offers the variant that fits: bf16 for 12 GB cards, int8 for 8 GB cards and 16 GB Macs.
+Glint Studio scans your GPU or Apple chip and says which image and video models run great, slow or
+not at all. Each model picks the best variant that fits (`bf16`, `fp8`, `int8`, `fp16` or `gguf-q4`
+via `ComfyUI-GGUF`), and shows a memory breakdown for models vs. OS headroom.
 
 ### Models
 
-Download a model in one click from **Models → Discover**. Downloads resume after an interruption, each
-file is checked against its sha256, and you can delete a model from **Installed**.
+Download a model in one click from **Models → Discover** (grouped by fit and use case), search
+Hugging Face directly inside the app, refresh the catalog without waiting for an app update, or
+link your existing ComfyUI / A1111 model folders. Downloads resume after an interruption, each file
+is checked against its sha256, and you can inspect any model's ComfyUI graph in an interactive 2D
+**Workflow view** (with live active-node highlighting during runs) or import your own ComfyUI
+API-format workflow JSON.
 
 ### Generate and Styles
 
-Generate with Quality, Shape and Variation; steps, CFG and the negative prompt sit behind "Advanced".
-Past images are in the History sidebar. Style presets (AI Art, Cartoon, Realistic, Anime, Cinematic,
-Watercolor, Pixel Art, 3D Render, Lock-screen Wallpaper) are plain prompt text you can edit, duplicate,
-import and export.
+Generate images and videos (text-to-video and image-to-video with a starting frame) in a unified
+chat workspace with Quality, Shape, Variation, and video duration/fps controls; steps, CFG and the
+negative prompt sit behind "Advanced". Conversations persist in host SQLite with search and saved
+settings profiles, and past generations are in the History sidebar. Style presets (AI Art, Cartoon,
+Realistic, Anime, Cinematic, Watercolor, Pixel Art, 3D Render, Lock-screen Wallpaper) are plain
+prompt text you can edit, duplicate, import and export right inside Generate.
 
 ### Dashboard
 
-A page in your browser with what's running, images per day, GPU memory, the models that fit your
-machine, and the address and key other apps use to connect. **Bench** times each image size on your
-GPU, and **Logs** shows the host and ComfyUI output.
+A page in your browser (with Auto, Light, Dark and Enhanced readability themes) showing what's
+running, images per day, GPU memory, the models that fit your machine, and the address and key other
+apps use to connect. **Bench** times each image size on your GPU, and **Logs** shows the host and
+ComfyUI output.
 
 ### Engine controls
 
@@ -187,9 +196,11 @@ apps.
 
 ### Share it
 
-The host listens on this computer only. Turn on **LAN access** for other devices on your network, or a
-**public link** through a Cloudflare quick tunnel for anywhere. Both always need an API key, and you
-can make extra keys with limited scopes.
+The host listens on this computer only. Turn on **LAN access** for other devices on your network (or
+pair a phone with a QR code to open the mobile `/m` Generate page), or turn on a **public link**
+through a Cloudflare quick tunnel for anywhere. Both require an API key by default (with optional
+keyless LAN generation for local models), and you can make extra keys with `local`/`cloud` scopes
+and daily caps.
 
 ### Cloud providers
 
@@ -199,8 +210,9 @@ in the OS keychain and never reach the browser.
 ### Integrations
 
 The host is also an MCP server (`/mcp`), so Claude Code, Claude Desktop, Cursor and other MCP clients
-can make images. The **API → Apps** page gives a ready-to-paste setup for Claude Code, Claude Desktop
-(one click), Open WebUI, LibreChat and Cursor.
+can make images. **API → Apps** gives ready-to-paste setups for Claude Code, Claude Desktop (one
+click), Open WebUI, LibreChat and Cursor, and **API → API Reference** provides an interactive payload
+explorer with live-prefilled `curl`, Python and JS/TS examples.
 
 ### Menu bar app
 
@@ -212,12 +224,14 @@ everything from one place.
 
 | Endpoint | What |
 |---|---|
-| `POST /v1/images/generations` | OpenAI-compatible, plus `model` and `style` |
-| `POST /api/v1/jobs` | Queues a job and answers at once with its `id` |
+| `POST /v1/images/generations` | OpenAI-compatible, plus `model`, `style`, `quality`, `negative_prompt`, `seed`, `steps`, `cfg` |
+| `POST /v1/videos/generations` | Text-to-video and image-to-video (`frames`, `duration`, `fps`, `init_image`) |
+| `POST /api/v1/jobs` | Queues an image or video job and answers at once with its `id` |
 | `GET` / `DELETE /api/v1/jobs/{id}` | Follow a job, or cancel it |
-| `WS /api/v1/events` | Progress for every job |
+| `WS /api/v1/events` | Live progress, previews, and active workflow node for every job |
 | `GET /api/v1/models`, `/api/v1/styles` | What you can use |
-| `POST /mcp` | MCP over streamable HTTP |
+| `GET` / `POST /api/v1/chats`, `/api/v1/history` | Persistent chat threads and generation history |
+| `POST /mcp` | MCP over streamable HTTP (`generate_image`, `list_models`, `list_styles`) |
 | `GET /health` | Engine and host state |
 
 The events stream takes the key in the header, or (for browsers, which can't set headers on a
@@ -227,14 +241,34 @@ WebSocket) as the subprotocols `glint.v1, glint.key.<key>`. Errors are JSON
 
 ## Models
 
+### Image models
+
 | Model | Variant | GPU memory | Download | License |
 |---|---|---|---|---|
-| [Z-Image Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) | bf16 | 12 GB | 21 GB | Apache-2.0 |
-| | int8 | 7 GB (8 GB cards, 16 GB Macs) | 12 GB | Apache-2.0 |
+| [DreamShaper 8 LCM](https://huggingface.co/Lykon/dreamshaper-8-lcm) | fp16 | 3 GB (runs on CPU too) | 2.1 GB | CreativeML OpenRAIL-M |
+| [Z-Image Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) | bf16 | 12 GB | 20.7 GB | Apache-2.0 |
+| | int8 | 7 GB (8 GB cards, 16 GB Macs) | 12.2 GB | Apache-2.0 |
+| | gguf-q4 | 5 GB | 7.8 GB | Apache-2.0 |
+| [Flux.1 Schnell](https://huggingface.co/Comfy-Org/flux1-schnell) | fp8 | 12 GB | 17.2 GB | Apache-2.0 |
+| [Flux.1 Dev](https://huggingface.co/black-forest-labs/FLUX.1-dev) | fp8 | 16 GB | 17.2 GB | FLUX.1-dev Non-Commercial |
+| [Qwen-Image](https://huggingface.co/Qwen/Qwen-Image) | fp8 | 24 GB | 30.1 GB | Apache-2.0 |
+| | gguf-q4 | 18 GB | 22.7 GB | Apache-2.0 |
 
-Each model is one JSON file in [`catalog/models/`](catalog/models). To add a model file, give its entry
-a Hugging Face `url`, a `dest`, `"sha256": ""` and `"bytes": 0`, then fill both from Hugging Face
-without downloading anything:
+### Video models
+
+| Model | Mode | Variant | GPU memory | Download | License |
+|---|---|---|---|---|---|
+| [LTX-Video 0.9.8 Distilled](https://huggingface.co/Lightricks/LTX-Video) | Text to Video | fp8 | 6 GB | 9.6 GB | LTX-Video OpenRAIL-M |
+| [LTX-Video 0.9.8 Distilled (I2V)](https://huggingface.co/Lightricks/LTX-Video) | Image to Video | fp8 | 6 GB | 9.6 GB | LTX-Video OpenRAIL-M |
+| [LTX-Video 2B v0.9.5](https://huggingface.co/Lightricks/LTX-Video) | Text to Video | bf16 | 8 GB | 11.5 GB | LTX-Video OpenRAIL-M |
+| [LTX-Video 2B (I2V)](https://huggingface.co/Lightricks/LTX-Video) | Image to Video | bf16 | 8 GB | 11.5 GB | LTX-Video OpenRAIL-M |
+| [Wan 2.1 T2V 1.3B](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B) | Text to Video | bf16 | 8 GB | 9.8 GB | Apache-2.0 |
+| [Wan 2.1 Fun InP 1.3B (I2V)](https://huggingface.co/alibaba-pai/Wan2.1-Fun-1.3B-InP) | Image to Video | bf16 | 8 GB | 11.4 GB | Apache-2.0 |
+
+You can also search Hugging Face directly in **Models → Discover** or import custom ComfyUI
+API-format workflows. Each built-in model is one JSON file in [`catalog/models/`](catalog/models).
+To add a model file, give its entry a Hugging Face `url`, a `dest`, `"sha256": ""` and
+`"bytes": 0`, then fill both from Hugging Face without downloading anything:
 
 ```bash
 cd host
@@ -250,6 +284,7 @@ The desktop app configures the host for you. To run the host on its own, copy `h
 API_KEY=...                       # required: the key clients send as "Authorization: Bearer"
 COMFYUI_URL=http://127.0.0.1:8188 # the ComfyUI the host drives
 REQUEST_TIMEOUT_SECONDS=600       # longest one image may run, including the first model load
+VIDEO_TIMEOUT_SECONDS=3600        # longest one video generation job may run
 QUEUE_TIMEOUT_SECONDS=600         # longest a job waits for a free slot before failing with `timeout`
 MAX_CONCURRENT_JOBS=1
 USER_STYLES_DIR=                  # your own style presets (*.json); same id as a built-in replaces it
@@ -319,31 +354,33 @@ Merges that keep the version build nothing. Pushing a tag like `v0.2.0` by hand 
 
 ## Known limitations
 
-- **One local model.** Z-Image Turbo is the only model in the catalog so far.
 - **Unsigned builds.** macOS and Windows warn on first open (see [Install](#install)), and there's no
   auto-updater yet.
 - **Cloud providers:** OpenAI-compatible endpoints and remote ComfyUI only. Dedicated adapters
   (Replicate, fal.ai, Stability AI, Black Forest Labs, Google) aren't built yet.
-- **Tested hardware:** Apple Silicon Macs and an Intel + NVIDIA laptop. AMD GPUs and Linux have passed
-  CI builds but not yet a full run on real hardware.
+- **Tested hardware:** Apple Silicon Macs and an Intel + NVIDIA laptop. Some larger or newer catalog
+  entries (`Flux.1 Dev`, `Qwen-Image`, `gguf-q4` variants) and AMD GPUs / Linux have passed CI builds
+  but have not yet been benchmarked across all real hardware configurations.
 
 ## Roadmap
 
 - [x] Host: model catalog, style presets, job queue, OpenAI-compatible and async APIs, clear error codes
 - [x] Desktop app with a one-click runtime install (uv, Python, PyTorch for your GPU, ComfyUI)
 - [x] Hardware scan, model recommendations, resumable downloads checked by sha256, delete a model
-- [x] Menu bar and browser dashboard: Generate, Styles, Models, usage history, Bench, Logs, Settings
-- [x] LAN access, public link through a Cloudflare quick tunnel, API keys with scopes
+- [x] Menu bar and browser dashboard: Dashboard, Models, API, Generate, Bench, Logs, Settings (Light/Dark themes)
+- [x] LAN access, public link through a Cloudflare quick tunnel, API keys with scopes, mobile `/m` UI
 - [x] Cloud providers: OpenAI-compatible endpoints and remote ComfyUI, keys in the OS keychain
-- [x] Smaller model variant (int8) for 8 GB GPUs and 16 GB Macs
+- [x] Smaller model variants (`int8`, `gguf-q4` via `ComfyUI-GGUF`) for 5–8 GB GPUs and 16 GB Macs
 - [x] Setup screen with download progress, Stop, and a fast path for parts already installed
 - [x] "Erase all data" in Settings
 - [x] Pick the variant that fits when several are installed
+- [x] Import your own ComfyUI workflow
+- [x] More models: DreamShaper 8 LCM (CPU/low-memory), Flux.1 Schnell, Flux.1 Dev, Qwen-Image
+- [x] Online catalog refresh without an app update, and Hugging Face model search on Discover
+- [x] Persistent chat history and an interactive 2D workflow view with live node progress
+- [x] Interactive API Reference & Payload Explorer
+- [x] Local video generation (Text-to-Video and Image-to-Video with LTX-Video & Wan 2.1)
 - [ ] Dedicated cloud adapters: Replicate, fal.ai, Stability AI, Black Forest Labs, Google
-- [ ] Import your own ComfyUI workflow
-- [ ] More models: a small one for CPU and low-memory machines, Flux, Qwen-Image
-- [ ] New models without an app update, and model search on Discover
-- [ ] Chat history and a workflow view on Generate
 - [ ] Signed and notarized installers, and an auto-updater
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the full plan, and the
