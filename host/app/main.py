@@ -87,7 +87,7 @@ from app.workflow_import import UserWorkflows, workflow_import_router
 from app.workflow_graph import workflow_graph_router
 
 logger = logging.getLogger(__name__)
-IMAGE_FILENAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*\.(png|jpg|jpeg|webp)$")
+IMAGE_FILENAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*\.(png|jpg|jpeg|webp|mp4|webm|gif)$")
 
 # What `"workflow": "default"` on /api/v1/generate runs.
 DEFAULT_MODEL = "z-image-turbo"
@@ -180,7 +180,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "protected endpoints will reject requests until configured."
             )
 
-        timeout = httpx.Timeout(resolved_settings.request_timeout_seconds, connect=10.0)
+        timeout = httpx.Timeout(max(resolved_settings.request_timeout_seconds, resolved_settings.video_timeout_seconds), connect=10.0)
         async with httpx.AsyncClient(timeout=timeout) as http_client:
             app.state.settings = resolved_settings
             app.state.http_client = http_client
@@ -227,6 +227,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         app.state.templates.workflows_dir,
                         app.state.user_workflows.workflows_dir,
                     ],
+                    video_timeout_seconds=resolved_settings.video_timeout_seconds,
                 ),
                 **remote_providers,
             }
@@ -461,6 +462,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return provider.generate(job, on_progress, on_preview, on_node)
             return provider.generate(job, on_progress, on_preview)
 
+        params: dict[str, Any] = {
+            "width": job.params.width,
+            "height": job.params.height,
+            "steps": job.params.steps,
+            "cfg": job.params.cfg,
+            "negative": negative,
+            "media_type": job.model.media_type,
+        }
+        if job.params.frames is not None:
+            params["frames"] = job.params.frames
+        if job.params.fps is not None:
+            params["fps"] = job.params.fps
         return jobs.submit(
             _run_generate,
             model=job.model.id,
@@ -469,9 +482,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             local=job.model.provider == "comfyui",  # remote APIs don't share the local GPU
             style=style.id if style else None,
             key=key.id,
-            params={"width": job.params.width, "height": job.params.height, "steps": job.params.steps,
-                    "cfg": job.params.cfg, "negative": negative},
+            params=params,
             n=job.params.n,
+            timeout_seconds=request.app.state.settings.video_timeout_seconds if job.model.media_type == "video" else None,
         )
 
     def _check_key(request: Request, *, cloud: bool, n: int):
@@ -506,6 +519,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if body.size and body.size != "auto":
             width, height = (int(v) for v in body.size.split("x"))
 
+        if body.init_image and not model.limits.supports_init_image:
+            raise ApiError("bad_params", f"{model.name} does not accept an input image.")
+        if model.limits.requires_init_image and not body.init_image:
+            raise ApiError("bad_params", f"{model.name} requires a starting image (init_image).")
+
         params = resolve_params(
             model,
             style=style,
@@ -514,10 +532,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             height=height,
             steps=body.steps,
             cfg=body.cfg,
+            frames=body.frames,
+            duration=body.duration,
+            fps=body.fps,
             n=body.n,
         )
         prompt = compose(model, body.prompt, style=style, negative=body.negative_prompt)
-        return ProviderRequest(model, prompt, params, body.seed), style
+        return ProviderRequest(model, prompt, params, body.seed, init_image=body.init_image), style
 
     # The MCP tools (app.mcp) queue through the same checks as the OpenAI endpoint.
     app.state.submit_images = lambda request, body: _submit(
@@ -530,16 +551,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return str(request.base_url).rstrip("/")
 
     def _image_data(cfg: Settings, base: str, job: Job) -> list[ImageData]:
-        """The finished job's images as OpenAI-style data; url files are written once, for the first asker."""
+        """The finished job's images/videos as OpenAI-style data; url files are written once, for the first asker."""
         if job.data is None and job.result is not None:
             if job.response_format == "b64_json":
                 job.data = [
-                    ImageData(b64_json=base64.b64encode(img.content).decode("ascii")) for img in job.result.images
+                    ImageData(
+                        b64_json=base64.b64encode(img.content).decode("ascii"),
+                        mime_type=img.mime_type if img.mime_type.startswith("video/") else None,
+                        media_type="video" if img.mime_type.startswith("video/") else None,
+                    )
+                    for img in job.result.images
                 ]
             else:
                 slug = title_to_filename_slug(extract_image_title(job.prompt))
                 job.data = [
-                    ImageData(url=_build_generated_image(cfg, base, job.id, i, slug, img, "url").url)
+                    ImageData(
+                        url=_build_generated_image(cfg, base, job.id, i, slug, img, "url").url,
+                        mime_type=img.mime_type if img.mime_type.startswith("video/") else None,
+                        media_type="video" if img.mime_type.startswith("video/") else None,
+                    )
                     for i, img in enumerate(job.result.images, start=1)
                 ]
         return job.data or []
@@ -556,7 +586,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         job = _submit(request, *_plan_images(request, body), body.prompt, body.response_format, body.negative_prompt)
         result = await jobs.wait(job)
         data = _image_data(request.app.state.settings, _base(request), job)
-        return ImagesResponse(created=int(time.time()), data=data, model=job.model, seed=result.seed)
+        return ImagesResponse(
+            created=int(time.time()),
+            data=data,
+            model=job.model,
+            seed=result.seed,
+            media_type="video" if job.params.get("media_type") == "video" else None,
+        )
+
+    @app.post(
+        "/v1/videos/generations",
+        response_model=ImagesResponse,
+        response_model_exclude_none=True,
+        dependencies=[Depends(require_api_key)],
+    )
+    async def videos_generations(body: ImagesRequest, request: Request) -> ImagesResponse:
+        """Video generation over catalog video models."""
+        if body.model is None:
+            models: dict[str, CatalogModel] = request.app.state.models
+            first_video = next((m.id for m in models.values() if m.media_type == "video"), None)
+            if first_video is None:
+                raise ApiError("bad_params", "No video model is configured in the catalog.")
+            body = body.model_copy(update={"model": first_video})
+        jobs: JobQueue = request.app.state.jobs
+        job = _submit(request, *_plan_images(request, body), body.prompt, body.response_format, body.negative_prompt)
+        result = await jobs.wait(job)
+        data = _image_data(request.app.state.settings, _base(request), job)
+        return ImagesResponse(
+            created=int(time.time()),
+            data=data,
+            model=job.model,
+            seed=result.seed,
+            media_type="video" if job.params.get("media_type") == "video" else None,
+        )
 
     @app.post("/api/v1/jobs", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(require_api_key)])
     async def create_job(body: ImagesRequest, request: Request) -> dict:

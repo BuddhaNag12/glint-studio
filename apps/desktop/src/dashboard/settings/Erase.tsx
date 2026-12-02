@@ -24,7 +24,7 @@ export default function Erase() {
       title: "Erase all data and quit?",
       body:
         `This deletes everything Glint Studio keeps on this computer, ${size(info.total_bytes)} in all: ` +
-        `your downloaded models (${size(info.models_bytes)}), the engine and its Python, every image you've made, ` +
+        `your downloaded models (${size(info.models_bytes)}), the engine and its Python, every image and video you've made, ` +
         "your styles and workflows, settings, app keys and cloud provider keys, usage history and logs. " +
         (info.linked_folders ? "Model folders you linked from another ComfyUI are left alone. " : "") +
         "Glint Studio then quits. This can't be undone.",

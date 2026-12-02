@@ -16,6 +16,9 @@ class GenerateRequest(BaseModel):
     height: int | None = Field(default=None, ge=64, le=4096)
     steps: int | None = Field(default=None, ge=1, le=150)
     cfg: float | None = Field(default=None, ge=0.0, le=30.0)
+    frames: int | None = Field(default=None, ge=1, le=512)
+    fps: int | None = Field(default=None, ge=1, le=120)
+    init_image: str | None = Field(default=None, max_length=256)
     seed: int | None = Field(default=None, ge=-1, le=2**63 - 1)
     workflow: str = Field(default="default", min_length=1, max_length=64)
     response_format: Literal["image", "url", "base64", "both"] = "image"
@@ -80,6 +83,10 @@ class ImagesRequest(BaseModel):
     seed: int | None = Field(default=None, ge=-1, le=2**63 - 1)
     steps: int | None = Field(default=None, ge=1, le=150)  # extension: checked against the model's limits
     cfg: float | None = Field(default=None, ge=0.0, le=30.0)
+    frames: int | None = Field(default=None, ge=1, le=512)
+    duration: float | None = Field(default=None, gt=0.0, le=60.0)
+    fps: int | None = Field(default=None, ge=1, le=120)
+    init_image: str | None = Field(default=None, max_length=20_000_000)
 
     @field_validator("prompt")
     @classmethod
@@ -93,6 +100,8 @@ class ImagesRequest(BaseModel):
 class ImageData(BaseModel):
     b64_json: str | None = None
     url: str | None = None
+    mime_type: str | None = None
+    media_type: Literal["image", "video"] | None = None
 
 
 class ImagesResponse(BaseModel):
@@ -100,3 +109,4 @@ class ImagesResponse(BaseModel):
     data: list[ImageData]
     model: str  # extension: the catalog model that ran
     seed: int | None = None  # extension: the seed used, when the model takes one
+    media_type: Literal["image", "video"] | None = None

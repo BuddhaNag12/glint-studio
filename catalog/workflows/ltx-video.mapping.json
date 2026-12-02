@@ -1,0 +1,12 @@
+{
+  "positive_prompt": { "node_id": "6", "input_key": "text" },
+  "negative_prompt": { "node_id": "7", "input_key": "text" },
+  "seed": { "node_id": "72", "input_key": "noise_seed" },
+  "steps": { "node_id": "71", "input_key": "steps" },
+  "cfg": { "node_id": "72", "input_key": "cfg" },
+  "width": { "node_id": "70", "input_key": "width" },
+  "height": { "node_id": "70", "input_key": "height" },
+  "frames": { "node_id": "70", "input_key": "length" },
+  "fps": { "node_id": "74", "input_key": "fps" },
+  "output_node_id": "75"
+}

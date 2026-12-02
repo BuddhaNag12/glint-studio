@@ -132,14 +132,19 @@ export type Model = {
   name: string;
   cloud: boolean;
   available?: boolean;
-  defaults: { shape: string; steps: number | null; cfg: number | null };
-  quality: Partial<Record<Quality, { steps: number | null; cfg: number | null }>>;
+  media_type?: "image" | "video";
+  defaults: { shape: string; steps: number | null; cfg: number | null; frames?: number | null; fps?: number | null };
+  quality: Partial<Record<Quality, { steps: number | null; cfg: number | null; frames?: number | null; fps?: number | null }>>;
   limits: {
     sizes: Record<string, [number, number]>;
     steps: [number, number] | null;
     cfg: [number, number] | null;
+    frames?: [number, number] | null;
+    fps?: [number, number] | null;
     supports_negative: boolean;
     supports_seed: boolean;
+    supports_init_image?: boolean;
+    requires_init_image?: boolean;
   };
 };
 export type Quality = "fast" | "standard" | "best";

@@ -1,0 +1,83 @@
+{
+  "id": "wan21-t2v",
+  "name": "Wan 2.1 T2V 1.3B",
+  "family": "wan-2.1",
+  "description": "Fast open-weights text-to-video model that runs comfortably on 8–12 GB GPUs and Apple Silicon.",
+  "categories": ["video"],
+  "media_type": "video",
+  "provider": "comfyui",
+  "license": {
+    "name": "apache-2.0",
+    "url": "https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B",
+    "commercial_ok": true
+  },
+  "quality_rank": 65,
+  "workflow": "wan21-t2v",
+  "negative": "low quality, blurry, distorted, static, watermark, text",
+  "requires_hf_token": false,
+  "variants": [
+    {
+      "precision": "bf16",
+      "min_vram_gb": 8,
+      "files": [
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/diffusion_models/wan2.1_t2v_1.3B_bf16.safetensors",
+          "sha256": "6f999b0d6cb9a72b3d98ac386ed96f57f8cecae13994a69232514ea4974ad5fd",
+          "bytes": 2838104528,
+          "dest": "diffusion_models/wan2.1_t2v_1.3B_bf16.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+          "sha256": "c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68",
+          "bytes": 6735906897,
+          "dest": "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors"
+        },
+        {
+          "url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors",
+          "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b",
+          "bytes": 253815318,
+          "dest": "vae/wan_2.1_vae.safetensors"
+        }
+      ]
+    }
+  ],
+  "defaults": {
+    "shape": "landscape",
+    "steps": 30,
+    "cfg": 6.0,
+    "frames": 33,
+    "fps": 16
+  },
+  "quality": {
+    "fast": {
+      "steps": 20,
+      "frames": 25
+    },
+    "standard": {
+      "steps": 30,
+      "frames": 33
+    },
+    "best": {
+      "steps": 40,
+      "frames": 49
+    }
+  },
+  "limits": {
+    "sizes": {
+      "landscape": [832, 480],
+      "portrait": [480, 832],
+      "square": [624, 624]
+    },
+    "custom_size": true,
+    "multiple_of": 16,
+    "min_side": 256,
+    "max_pixels": 518400,
+    "steps": [10, 60],
+    "cfg": [1.0, 12.0],
+    "frames": [9, 81],
+    "fps": [8, 24],
+    "n_max": 1,
+    "supports_negative": true,
+    "supports_seed": true
+  }
+}

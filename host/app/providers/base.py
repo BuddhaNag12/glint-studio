@@ -16,6 +16,7 @@ class ProviderRequest:
     prompt: ComposedPrompt
     params: ResolvedParams  # already checked against the model's limits
     seed: int | None = None  # None or -1: random
+    init_image: str | None = None  # optional base64 / data URL for image-to-video
 
 
 @dataclass(frozen=True)

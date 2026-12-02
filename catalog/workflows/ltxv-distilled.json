@@ -1,0 +1,101 @@
+{
+  "6": {
+    "inputs": {
+      "text": "",
+      "clip": ["38", 0]
+    },
+    "class_type": "CLIPTextEncode"
+  },
+  "7": {
+    "inputs": {
+      "text": "",
+      "clip": ["38", 0]
+    },
+    "class_type": "CLIPTextEncode"
+  },
+  "8": {
+    "inputs": {
+      "samples": ["72", 0],
+      "vae": ["44", 2]
+    },
+    "class_type": "VAEDecode"
+  },
+  "38": {
+    "inputs": {
+      "clip_name": "t5xxl_fp8_e4m3fn_scaled.safetensors",
+      "type": "ltxv",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader"
+  },
+  "44": {
+    "inputs": {
+      "ckpt_name": "ltxv-2b-0.9.8-distilled-fp8.safetensors"
+    },
+    "class_type": "CheckpointLoaderSimple"
+  },
+  "69": {
+    "inputs": {
+      "frame_rate": 24,
+      "positive": ["6", 0],
+      "negative": ["7", 0]
+    },
+    "class_type": "LTXVConditioning"
+  },
+  "70": {
+    "inputs": {
+      "width": 768,
+      "height": 512,
+      "length": 49,
+      "batch_size": 1
+    },
+    "class_type": "EmptyLTXVLatentVideo"
+  },
+  "71": {
+    "inputs": {
+      "steps": 6,
+      "max_shift": 2.05,
+      "base_shift": 0.95,
+      "stretch": true,
+      "terminal": 0.1,
+      "latent": ["70", 0]
+    },
+    "class_type": "LTXVScheduler"
+  },
+  "72": {
+    "inputs": {
+      "add_noise": true,
+      "noise_seed": 0,
+      "cfg": 1.0,
+      "model": ["44", 0],
+      "positive": ["69", 0],
+      "negative": ["69", 1],
+      "sampler": ["73", 0],
+      "sigmas": ["71", 0],
+      "latent_image": ["70", 0]
+    },
+    "class_type": "SamplerCustom"
+  },
+  "73": {
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "class_type": "KSamplerSelect"
+  },
+  "74": {
+    "inputs": {
+      "fps": 24,
+      "images": ["8", 0]
+    },
+    "class_type": "CreateVideo"
+  },
+  "75": {
+    "inputs": {
+      "video": ["74", 0],
+      "filename_prefix": "glint_ltx_distilled",
+      "format": "mp4",
+      "codec": "h264"
+    },
+    "class_type": "SaveVideo"
+  }
+}

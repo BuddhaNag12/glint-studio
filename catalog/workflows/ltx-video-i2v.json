@@ -1,0 +1,112 @@
+{
+  "6": {
+    "inputs": {
+      "text": "",
+      "clip": ["38", 0]
+    },
+    "class_type": "CLIPTextEncode"
+  },
+  "7": {
+    "inputs": {
+      "text": "",
+      "clip": ["38", 0]
+    },
+    "class_type": "CLIPTextEncode"
+  },
+  "8": {
+    "inputs": {
+      "samples": ["72", 0],
+      "vae": ["44", 2]
+    },
+    "class_type": "VAEDecode"
+  },
+  "38": {
+    "inputs": {
+      "clip_name": "t5xxl_fp8_e4m3fn_scaled.safetensors",
+      "type": "ltxv",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader"
+  },
+  "44": {
+    "inputs": {
+      "ckpt_name": "ltx-video-2b-v0.9.5.safetensors"
+    },
+    "class_type": "CheckpointLoaderSimple"
+  },
+  "69": {
+    "inputs": {
+      "frame_rate": 24,
+      "positive": ["6", 0],
+      "negative": ["7", 0]
+    },
+    "class_type": "LTXVConditioning"
+  },
+  "70": {
+    "inputs": {
+      "image": "init.png"
+    },
+    "class_type": "LoadImage"
+  },
+  "71": {
+    "inputs": {
+      "steps": 25,
+      "max_shift": 2.05,
+      "base_shift": 0.95,
+      "stretch": true,
+      "terminal": 0.1,
+      "latent": ["76", 2]
+    },
+    "class_type": "LTXVScheduler"
+  },
+  "72": {
+    "inputs": {
+      "add_noise": true,
+      "noise_seed": 0,
+      "cfg": 3.0,
+      "model": ["44", 0],
+      "positive": ["76", 0],
+      "negative": ["76", 1],
+      "sampler": ["73", 0],
+      "sigmas": ["71", 0],
+      "latent_image": ["76", 2]
+    },
+    "class_type": "SamplerCustom"
+  },
+  "73": {
+    "inputs": {
+      "sampler_name": "euler"
+    },
+    "class_type": "KSamplerSelect"
+  },
+  "74": {
+    "inputs": {
+      "fps": 24,
+      "images": ["8", 0]
+    },
+    "class_type": "CreateVideo"
+  },
+  "75": {
+    "inputs": {
+      "video": ["74", 0],
+      "filename_prefix": "glint_ltx_i2v",
+      "format": "mp4",
+      "codec": "h264"
+    },
+    "class_type": "SaveVideo"
+  },
+  "76": {
+    "inputs": {
+      "width": 768,
+      "height": 512,
+      "length": 49,
+      "batch_size": 1,
+      "strength": 1.0,
+      "positive": ["69", 0],
+      "negative": ["69", 1],
+      "vae": ["44", 2],
+      "image": ["70", 0]
+    },
+    "class_type": "LTXVImgToVideo"
+  }
+}

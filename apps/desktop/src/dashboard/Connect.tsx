@@ -86,7 +86,7 @@ function Keys({ shares }: { shares: Share[] }) {
       <div className="card-head">
         <div>
           <h2 id="keys">Keys for apps and phones</h2>
-          <p className="muted small">One key each, so you can stop one without touching the others. These keys only make images.</p>
+          <p className="muted small">One key each, so you can stop one without touching the others. These keys can generate images and videos.</p>
         </div>
         <div className="actions">
           {shares.map((s) => (
@@ -111,7 +111,7 @@ function Keys({ shares }: { shares: Share[] }) {
                 {pair.how === "anywhere"
                   ? "The public link changes when Glint Studio restarts; pair the phone again then."
                   : "The phone needs to be on the same Wi-Fi as this computer."}{" "}
-                Anyone who scans this code can make images, so don't share a picture of it.
+                Anyone who scans this code can generate images and videos, so don't share a picture of it.
               </p>
             </div>
           </div>
@@ -177,7 +177,7 @@ function Keys({ shares }: { shares: Share[] }) {
             <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} required maxLength={64} placeholder="My phone" />
           </label>
           <label>
-            Images per day
+            Generations per day
             <input type="number" min={1} max={100000} value={draft.cap} placeholder="No limit" onChange={(e) => setDraft({ ...draft, cap: e.target.value })} />
           </label>
         </div>
@@ -339,7 +339,7 @@ export default function Connect({ conn, tab = "setup" }: { conn: Connection; tab
                 </div>
               )}
               <p className="help">
-                A free Cloudflare link that works from anywhere. Anyone with the link and a key can make images here. It changes
+                A free Cloudflare link that works from anywhere. Anyone with the link and a key can generate here. It changes
                 each time and closes when Glint Studio quits.
               </p>
             </div>

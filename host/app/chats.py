@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
 from app.auth import require_api_key
+from app.comfy_client import _infer_image_from_bytes, infer_mime_and_ext
 from app.errors import ApiError
 from app.jobs import Job
 
@@ -59,8 +60,9 @@ class Chats:
         self.db.execute("CREATE INDEX IF NOT EXISTS idx_turns_chat ON turns (chat_id, seq, created)")
         self.db.commit()
 
-    def _write_image(self, turn_id: str, raw: bytes) -> str:
-        name = f"{turn_id}.png"
+    def _write_image(self, turn_id: str, raw: bytes, ext: str | None = None) -> str:
+        resolved_ext = ext or (_infer_image_from_bytes(raw) or ("image/png", ".png"))[1]
+        name = f"{turn_id}{resolved_ext}"
         if self.images_dir is not None:
             self.images_dir.mkdir(parents=True, exist_ok=True)
             (self.images_dir / name).write_bytes(raw)
@@ -150,6 +152,8 @@ class Chats:
 
     def _row_to_turn(self, row: sqlite3.Row) -> dict[str, Any]:
         raw_img = self._read_image(row["image_file"])
+        mime_type = infer_mime_and_ext(row["image_file"])[0] if row["image_file"] else None
+        media_type = "video" if mime_type and mime_type.startswith("video/") else ("image" if raw_img else None)
         return {
             "id": row["id"],
             "chat": row["chat_id"],
@@ -167,6 +171,8 @@ class Chats:
             "w": row["w"],
             "h": row["h"],
             "created": row["created"],
+            "mime_type": mime_type,
+            "media_type": media_type,
             "image": base64.b64encode(raw_img).decode("ascii") if raw_img else None,
         }
 
@@ -175,7 +181,10 @@ class Chats:
         turn_id = _check_id(str(turn["id"]), "turn id")
         if ignore_existing and self.db.execute("SELECT 1 FROM turns WHERE id = ?", (turn_id,)).fetchone():
             return self.get_chat(chat_id)
-        body = turn["body"]
+        raw_body = turn["body"]
+        body = {k: v for k, v in raw_body.items() if k != "init_image"}
+        if raw_body.get("init_image"):
+            body["has_init_image"] = True
         prompt = str(body.get("prompt", "")).strip()
         created = float(turn.get("created") or time.time() * 1000)
         model_id = str(body.get("model") or "")
@@ -240,7 +249,8 @@ class Chats:
         image_file = row["image_file"]
         if job.status == "done" and job.result and job.result.images:
             try:
-                image_file = self._write_image(job.id, job.result.images[0].content)
+                first = job.result.images[0]
+                image_file = self._write_image(job.id, first.content, first.extension)
             except OSError:
                 logger.exception("Couldn't save chat image for job %s", job.id)
         err = job.api_error
@@ -285,13 +295,22 @@ class Chats:
         self.db.execute("DELETE FROM chats")
         self.db.commit()
 
-    def get_image(self, turn_id: str) -> str:
+    def get_media(self, turn_id: str) -> dict[str, str]:
         _check_id(turn_id, "turn id")
         row = self.db.execute("SELECT image_file FROM turns WHERE id = ?", (turn_id,)).fetchone()
         raw = self._read_image(row["image_file"]) if row else None
         if raw is None:
             raise ApiError("not_found", "That image isn't in the chat any more.")
-        return base64.b64encode(raw).decode("ascii")
+        mime_type = infer_mime_and_ext(row["image_file"])[0]
+        media_type = "video" if mime_type.startswith("video/") else "image"
+        return {
+            "b64_json": base64.b64encode(raw).decode("ascii"),
+            "mime_type": mime_type,
+            "media_type": media_type,
+        }
+
+    def get_image(self, turn_id: str) -> str:
+        return self.get_media(turn_id)["b64_json"]
 
 
 class TurnCreate(BaseModel):
@@ -335,8 +354,7 @@ async def list_chats(request: Request, q: str = Query(default="", max_length=200
 
 @router.get("/image/{turn_id}")
 async def chat_image(turn_id: str, request: Request) -> dict:
-    b64 = await asyncio.to_thread(request.app.state.chats.get_image, turn_id)
-    return {"b64_json": b64}
+    return await asyncio.to_thread(request.app.state.chats.get_media, turn_id)
 
 
 @router.get("/{chat_id}")

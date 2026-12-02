@@ -38,7 +38,15 @@ def _view(engine_file: Path, model: CatalogModel) -> dict:
     width, height = model.limits.sizes[model.defaults.shape]
     return {
         "settings": saved.model_dump(exclude_none=True) if saved else {},
-        "defaults": {"width": width, "height": height, "steps": model.defaults.steps, "cfg": model.defaults.cfg, "negative": model.negative},
+        "defaults": {
+            "width": width,
+            "height": height,
+            "steps": model.defaults.steps,
+            "cfg": model.defaults.cfg,
+            "frames": model.defaults.frames,
+            "fps": model.defaults.fps,
+            "negative": model.negative,
+        },
         "limits": model.limits.model_dump(mode="json"),
     }
 

@@ -15,7 +15,7 @@ import type { HostInfo } from "./Setup";
 
 type Pane = "status" | "engine" | "downloads" | "providers" | "appearance" | "security" | "usage" | "about";
 const GROUPS: [string, [Pane, string, IconName, string][]][] = [
-  ["Server", [["status", "Status", "activity", "The host and the image engine on this computer."]]],
+  ["Server", [["status", "Status", "activity", "The host and the local engine on this computer."]]],
   [
     "Engine",
     [
@@ -97,7 +97,7 @@ export default function Settings({ onSetup }: { onSetup: () => void }) {
         <section className="card card-head">
           <div>
             <h2>Dashboard</h2>
-            <p className="muted">Make images, add models and connect other apps, in your browser.</p>
+            <p className="muted">Make images and videos, add models and connect other apps, in your browser.</p>
           </div>
           <div className="actions">
             <button onClick={() => dashboard("models/discover")}>Find models</button>
@@ -125,7 +125,7 @@ export default function Settings({ onSetup }: { onSetup: () => void }) {
           <span className="mark big" aria-hidden="true" />
           <div>
             <h2>Glint Studio</h2>
-            <p className="muted">Open-source image generation on your own computer, or with a cloud provider you choose.</p>
+            <p className="muted">Open-source image and video generation on your own computer, or with a cloud provider you choose.</p>
           </div>
           <dl className="facts">
             <dt>Version</dt>
